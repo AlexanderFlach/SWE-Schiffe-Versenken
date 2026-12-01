@@ -1,0 +1,255 @@
+package com.battleship.backend;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.battleship.backend.domain.Coord;
+import com.battleship.backend.domain.Direction;
+import com.battleship.backend.domain.GamePhase;
+import com.battleship.backend.domain.Orientation;
+import com.battleship.backend.domain.ShotOutcome;
+import com.battleship.backend.dto.CreateGameRequest;
+import com.battleship.backend.dto.GameStateResponse;
+import com.battleship.backend.dto.JoinGameRequest;
+import com.battleship.backend.dto.JoinGameResponse;
+import com.battleship.backend.dto.MoveShipRequest;
+import com.battleship.backend.dto.PlaceShipRequest;
+import com.battleship.backend.dto.RotateShipRequest;
+import com.battleship.backend.dto.ShipDto;
+import com.battleship.backend.dto.ShootRequest;
+import com.battleship.backend.dto.ShootResponse;
+import com.battleship.backend.exception.GameException;
+import com.battleship.backend.service.GameService;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class GameServiceTest {
+
+    @Test
+    void requiresAtLeastTwoPlayersToStart() {
+        GameService service = new GameService();
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, true));
+
+        GameException ex = assertThrows(GameException.class,
+                () -> service.startPlacement(p1.roomCode(), p1.playerId()));
+        assertTrue(ex.getMessage().contains("Mindestens 2 Spieler"));
+    }
+
+    @Test
+    void fullTurnCycleMoveAllThreeShipsAndShootAndWin() {
+        GameService service = new GameService();
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, false));
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        GameStateResponse placement = service.startPlacement(code, p1.playerId());
+        assertEquals(GamePhase.PLACEMENT, placement.phase());
+        assertEquals(3, placement.myShips().size());
+
+        service.setReady(code, p1.playerId(), true);
+        GameStateResponse started = service.setReady(code, p2.playerId(), true);
+        assertEquals(GamePhase.IN_PROGRESS, started.phase());
+        assertEquals(p1.playerId(), started.currentTurnPlayerId());
+        assertTrue(started.revealedShips().isEmpty());
+
+        List<ShipDto> p1Ships = service.getState(code, p1.playerId()).myShips();
+        List<ShipDto> p2Ships = service.getState(code, p2.playerId()).myShips();
+
+        // Alice moves all 3 ships once in a valid free direction
+        for (ShipDto ship : p1Ships) {
+            boolean moved = false;
+            for (Direction dir : Direction.values()) {
+                try {
+                    service.moveShip(code, p1.playerId(), new MoveShipRequest(ship.id(), dir));
+                    moved = true;
+                    break;
+                } catch (GameException ignored) {
+                    // Try another direction if blocked
+                }
+            }
+            assertTrue(moved, "Expected at least one valid move direction for ship " + ship.id());
+        }
+
+        // Moving a ship a second time in the same turn is rejected
+        assertThrows(GameException.class,
+                () -> service.moveShip(code, p1.playerId(), new MoveShipRequest(p1Ships.get(0).id(), Direction.DOWN)));
+
+        // Alice cannot end turn before shooting
+        assertThrows(GameException.class, () -> service.endTurn(code, p1.playerId()));
+
+        // Alice cannot shoot her own ship
+        ShipDto p1UpdatedShip0 = service.getState(code, p1.playerId()).myShips().get(0);
+        assertThrows(GameException.class, () -> service.shoot(code, p1.playerId(),
+                new ShootRequest(p1UpdatedShip0.x(), p1UpdatedShip0.y())));
+
+        // Collect all Bob ship coordinates and sink them turn by turn
+        List<Coord> bobCells = new ArrayList<>();
+        for (ShipDto s : p2Ships) {
+            bobCells.addAll(cellsOf(s));
+        }
+        assertEquals(7, bobCells.size());
+
+        // Find an empty water cell for Bob to shoot safely
+        Set<Coord> allShipCoords = new HashSet<>(bobCells);
+        for (ShipDto s : service.getState(code, p1.playerId()).myShips()) {
+            allShipCoords.addAll(cellsOf(s));
+        }
+        Coord safeWater = null;
+        for (int y = 0; y < 12 && safeWater == null; y++) {
+            for (int x = 0; x < 12; x++) {
+                Coord c = new Coord(x, y);
+                if (!allShipCoords.contains(c)) {
+                    safeWater = c;
+                    break;
+                }
+            }
+        }
+        assertNotNull(safeWater);
+
+        GameStateResponse latest = started;
+        int sunkCount = 0;
+        for (Coord target : bobCells) {
+            ShootResponse shot = service.shoot(code, p1.playerId(), new ShootRequest(target.x(), target.y()));
+            latest = shot.state();
+            if (shot.outcome() == ShotOutcome.SUNK) {
+                sunkCount++;
+            } else {
+                assertEquals(ShotOutcome.HIT, shot.outcome());
+            }
+
+            if (latest.phase() != GamePhase.FINISHED) {
+                service.endTurn(code, p1.playerId());
+                ShootResponse bobShot = service.shoot(code, p2.playerId(),
+                        new ShootRequest(safeWater.x(), safeWater.y()));
+                assertEquals(ShotOutcome.MISS, bobShot.outcome());
+                latest = service.endTurn(code, p2.playerId());
+            }
+        }
+
+        assertEquals(3, sunkCount);
+        assertEquals(GamePhase.FINISHED, latest.phase());
+        assertEquals(p1.playerId(), latest.winnerId());
+        assertEquals("Alice", latest.winnerName());
+        assertEquals(3, latest.revealedShips().size());
+    }
+
+    @Test
+    void shipMovementPreventsCollisionsAndStormDamagesOuterShips() {
+        GameService service = new GameService();
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 10, 2, true));
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        service.startPlacement(code, p1.playerId());
+
+        // Park all 6 ships in rows y = 6..9 so rows y = 0..5 are 100% free
+        List<ShipDto> p1Ships = service.getState(code, p1.playerId()).myShips();
+        List<ShipDto> p2Ships = service.getState(code, p2.playerId()).myShips();
+        for (ShipDto s : p1Ships) {
+            parkShipInBottomRows(service, code, p1.playerId(), s.id());
+        }
+        for (ShipDto s : p2Ships) {
+            parkShipInBottomRows(service, code, p2.playerId(), s.id());
+        }
+
+        // Now set exact test layout in y = 0..5:
+        // P1: ship 0 at (0,0) (storm border), ship 1 at (3,2) len 2, ship 2 at (3,4) len 2
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(0).id(), 0, 0, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 3, 2, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(2).id(), 3, 4, Orientation.HORIZONTAL));
+
+        // P2: ship 0 at (5,2) right next to P1 ship 1
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(0).id(), 5, 2, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(1).id(), 6, 4, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(2).id(), 6, 5, Orientation.HORIZONTAL));
+
+        service.setReady(code, p1.playerId(), true);
+        service.setReady(code, p2.playerId(), true);
+
+        // P1 ship 1 at (3,2)-(4,2) cannot move RIGHT into (5,2) occupied by Bob's ship!
+        assertThrows(GameException.class,
+                () -> service.moveShip(code, p1.playerId(), new MoveShipRequest(p1Ships.get(1).id(), Direction.RIGHT)));
+
+        // P1 ship 2 at (3,4)-(4,4) CAN rotate to vertical (3,4)-(3,5)
+        GameStateResponse afterRotate = service.rotateShip(code, p1.playerId(), new RotateShipRequest(p1Ships.get(2).id()));
+        ShipDto rotated = afterRotate.myShips().stream()
+                .filter(s -> s.id().equals(p1Ships.get(2).id()))
+                .findFirst().orElseThrow();
+        assertEquals(Orientation.VERTICAL, rotated.orientation());
+
+        // Play 3 full rounds so storm shrinks after Round 3
+        for (int r = 1; r <= 3; r++) {
+            service.shoot(code, p1.playerId(), new ShootRequest(9, r));
+            service.endTurn(code, p1.playerId());
+            service.shoot(code, p2.playerId(), new ShootRequest(0, 9 - r));
+            service.endTurn(code, p2.playerId());
+        }
+
+        GameStateResponse round4 = service.getState(code, p1.playerId());
+        assertEquals(4, round4.roundNumber());
+        assertEquals(1, round4.zone().stormInset());
+
+        // P1 ship 0 at (0,0) was outside safe zone [1..8] and must have taken 1 storm damage
+        ShipDto borderShip = round4.myShips().stream()
+                .filter(s -> s.id().equals(p1Ships.get(0).id()))
+                .findFirst().orElseThrow();
+        assertTrue(borderShip.damaged().get(0));
+    }
+
+    @Test
+    void placementNeverOverlapsAcrossSixPlayers() {
+        GameService service = new GameService();
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("P1", 12, 6, true));
+        String code = p1.roomCode();
+        JoinGameResponse p2 = service.joinGame(code, new JoinGameRequest("P2"));
+        JoinGameResponse p3 = service.joinGame(code, new JoinGameRequest("P3"));
+        JoinGameResponse p4 = service.joinGame(code, new JoinGameRequest("P4"));
+        JoinGameResponse p5 = service.joinGame(code, new JoinGameRequest("P5"));
+        JoinGameResponse p6 = service.joinGame(code, new JoinGameRequest("P6"));
+
+        service.startPlacement(code, p1.playerId());
+
+        Set<Coord> allCoords = new HashSet<>();
+        for (JoinGameResponse p : List.of(p1, p2, p3, p4, p5, p6)) {
+            List<ShipDto> ships = service.getState(code, p.playerId()).myShips();
+            assertEquals(3, ships.size());
+            for (ShipDto s : ships) {
+                for (Coord c : cellsOf(s)) {
+                    assertNotNull(s.id());
+                    assertTrue(allCoords.add(c), "Overlap detected at " + c.x() + "," + c.y());
+                }
+            }
+        }
+        assertEquals(6 * 7, allCoords.size());
+    }
+
+    private void parkShipInBottomRows(GameService service, String code, String playerId, String shipId) {
+        for (int y = 6; y <= 9; y++) {
+            for (int x = 0; x <= 7; x++) {
+                try {
+                    service.placeShip(code, playerId, new PlaceShipRequest(shipId, x, y, Orientation.HORIZONTAL));
+                    return;
+                } catch (GameException ignored) {
+                    // Try next slot
+                }
+            }
+        }
+        throw new AssertionError("Could not park ship " + shipId);
+    }
+
+    private List<Coord> cellsOf(ShipDto s) {
+        List<Coord> list = new ArrayList<>();
+        for (int i = 0; i < s.length(); i++) {
+            int cx = s.orientation() == Orientation.HORIZONTAL ? s.x() + i : s.x();
+            int cy = s.orientation() == Orientation.VERTICAL ? s.y() + i : s.y();
+            list.add(new Coord(cx, cy));
+        }
+        return list;
+    }
+}
