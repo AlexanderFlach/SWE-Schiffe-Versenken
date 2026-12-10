@@ -123,9 +123,19 @@ Jeder Spieler startet mit einer Flotte von **5 Schiffen** (17 Schiffsfelder):
 
 Verbindliche Enum-Werte für `com.battleship.backend.dto` und `src/types/game.ts`:
 
-* `GamePhase`: `LOBBY`, `PLACEMENT`, `PLAYER_TURN` *(bzw. `PHASE_1_ABILITY`, `PHASE_2_MOVEMENT`, `PHASE_3_SHOOTING`)*, `ROUND_END_EVENTS`, `FINISHED`
+* `GamePhase`: `LOBBY`, `PLACEMENT`, `PLAYER_TURN`, `ROUND_END_EVENTS`, `FINISHED`
+* `TurnStep` *(Teilschritte innerhalb von `PLAYER_TURN`)*: `MOVEMENT`, `ABILITY_OR_ITEM`, `SHOOTING`
 * `PlayerStatus`: `ALIVE`, `ELIMINATED`, `DISCONNECTED`
-* `ShipType`: `CARRIER`, `BATTLESHIP`, `CRUISER`, `SUBMARINE`, `SCOUT`
-* `Orientation`: `HORIZONTAL`, `VERTICAL`
-* `ItemType`: `SONAR_PING`, `TORPEDO_SALVO`, `SHIELD`, `REPAIR_DRONE`
-* `ShotOutcome`: `HIT`, `MISS`, `SUNK`, `BLOCKED`, `ALREADY_HIT`
+* `ShipType`: `CARRIER`, `CRUISER`, `SCOUT`
+* `ShipAbility`: `EXTRA_SHOT` (`CARRIER` – 1 zusätzlicher Schuss), `FULL_REPAIR` (`CRUISER` – vollständige Reparatur eines beschädigten eigenen Schiffes, 1× pro Spiel), `EXTENDED_MOVE` (`SCOUT` – 3 Felder bewegen)
+* `Orientation`: `HORIZONTAL`, `VERTICAL` *(für Schiffsplatzierung, `SONAR_PING` und `SALVO`)*
+* `Direction`: `UP`, `DOWN`, `LEFT`, `RIGHT` *(für Schiffsbewegung)*
+* `ItemType`: `SONAR_PING`, `SALVO`, `SHIELD`
+* `ShotOutcome`: `HIT`, `MISS`, `SUNK`, `BLOCKED`
+
+Verbindliche Rahmenwerte aus den Abschnitten 1–5:
+
+* **Kartengrößen (`gridSize`):** `14`, `18`, `22`
+* **Spieleranzahl:** `3` bis `8` (`2` im optionalen Dev-Modus)
+* **Aufbauphase (`PLACEMENT`):** `45` Sekunden (danach Auto-Place bei Timeout)
+* **Sturm-Verkleinerung:** alle `2` Runden um `1` Feld (Endzone zufällig)
