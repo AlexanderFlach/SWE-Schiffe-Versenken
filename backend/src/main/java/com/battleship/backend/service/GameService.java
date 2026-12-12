@@ -466,9 +466,7 @@ public class GameService {
                 if (ship.isSunk()) {
                     continue;
                 }
-                boolean outside = ship.cells().stream()
-                        .anyMatch(c -> session.isOutsideSafeZone(c.x(), c.y(), nextInset));
-                if (outside && ship.damageFirstIntact()) {
+                if (ship.damageFurthestOutsideSegment(c -> session.distanceOutsideSafeZone(c.x(), c.y(), nextInset))) {
                     if (ship.isSunk()) {
                         session.addLog("STORM", player.getName() + "s "
                                 + ship.getType().displayName() + " wurde vom Sturm versenkt!");
