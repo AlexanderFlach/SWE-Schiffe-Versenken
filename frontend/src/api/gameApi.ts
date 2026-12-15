@@ -1,3 +1,4 @@
+import { mockMode } from './mode';
 import type {
   Direction,
   GameStateResponse,
@@ -5,14 +6,20 @@ import type {
   JoinGameResponse,
   Orientation,
   ShootResponse,
+  TurnAction,
 } from '../types/game';
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers);
+  headers.set('Content-Type', 'application/json');
+  if (mockMode) {
+    const session = sessionStorage.getItem('mock-client') ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+    sessionStorage.setItem('mock-client', session);
+    headers.set('X-Mock-Session', session);
+  }
   const response = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-    },
     ...options,
+    headers,
   });
 
   if (!response.ok) {
@@ -38,6 +45,7 @@ export const gameApi = {
 
   createGame(params: {
     playerName: string;
+    practice?: boolean;
     gridSize: number;
     maxPlayers: number;
     stormEnabled: boolean;
@@ -131,13 +139,10 @@ export const gameApi = {
     );
   },
 
-  rotateShip(roomCode: string, playerId: string, shipId: string): Promise<GameStateResponse> {
+  play(roomCode: string, playerId: string, revision: number, action: TurnAction): Promise<GameStateResponse> {
     return requestJson<GameStateResponse>(
-      `/api/games/${encodeURIComponent(roomCode)}/rotate?playerId=${encodeURIComponent(playerId)}`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ shipId }),
-      },
+      `/api/games/${encodeURIComponent(roomCode)}/turn?playerId=${encodeURIComponent(playerId)}`,
+      { method: 'POST', body: JSON.stringify({ revision, action }) },
     );
   },
 

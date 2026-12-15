@@ -1,3 +1,5 @@
+import { Wordmark } from './Boat';
+import { mockMode } from '../api/mode';
 import { useEffect, useState } from 'react';
 import { RoomSettings } from './RoomSettings';
 import { gameApi } from '../api/gameApi';
@@ -39,17 +41,17 @@ export function LobbyScreen({ initialName, onJoined }: LobbyScreenProps) {
   const name = playerName.trim();
   const validName = name.length >= 2 && name.length <= 16;
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!validName) {
+  const handleCreate = async (practice = false) => {
+    const player = practice && !name ? 'Nemo' : name;
+    if (player.length < 2 || player.length > 16) {
       setError('Dein Name muss 2 bis 16 Zeichen lang sein.');
       return;
     }
     setError(null);
     setLoading(true);
     try {
-      const res = await gameApi.createGame({ playerName: name, ...settings });
-      onJoined(res, name);
+      const res = await gameApi.createGame({ playerName: player, ...settings, ...(practice && { practice }) });
+      onJoined(res, player);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Raum konnte nicht erstellt werden.');
     } finally {
@@ -64,6 +66,10 @@ export function LobbyScreen({ initialName, onJoined }: LobbyScreenProps) {
     }
     const cleanCode = code.trim().toUpperCase();
     // The current server generates five characters. New rooms will use four.
+    if (mockMode && cleanCode.length !== 4) {
+      setError('Der Raumcode hat 4 Zeichen.');
+      return;
+    }
     if (!/^[A-Z0-9]{4,5}$/.test(cleanCode)) {
       setError('Der Raumcode besteht aus 4 oder 5 Buchstaben und Ziffern.');
       return;
@@ -85,13 +91,14 @@ export function LobbyScreen({ initialName, onJoined }: LobbyScreenProps) {
       <div className="w-full max-w-5xl space-y-6">
         <header className="text-center space-y-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-semibold tracking-wider uppercase">
-            Multiplayer Taktik-Arena
+            {mockMode ? 'Testserver · ohne Java' : 'Mehrspieler · LAN'}
           </div>
           <h1 className="text-3xl md:text-5xl font-extrabold tracking-tight text-white">
-            Battleship <span className="text-cyan-400">Battle Royale</span>
+            <Wordmark />
           </h1>
           <p className="text-slate-400 max-w-2xl mx-auto text-sm md:text-base">
-            Ab 3 Spielern. Bewege pro Zug höchstens ein Boot und wähle anschließend ein Feld.
+            {mockMode ? 'Boote bewegen, Extras nutzen und Ballons zum Platzen bringen.'
+              : 'Ab 3 Spielern. Bewege pro Zug höchstens ein Boot und wähle anschließend ein Feld.'}
           </p>
         </header>
 
@@ -118,7 +125,7 @@ export function LobbyScreen({ initialName, onJoined }: LobbyScreenProps) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Create Room */}
           <form
-            onSubmit={handleCreate}
+            onSubmit={(e) => { e.preventDefault(); void handleCreate(); }}
             className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between space-y-5"
           >
             <div className="space-y-4">
@@ -142,6 +149,11 @@ export function LobbyScreen({ initialName, onJoined }: LobbyScreenProps) {
             >
               {loading ? 'Erstelle Raum...' : 'Raum erstellen & Lobby öffnen'}
             </button>
+            {mockMode && (
+              <button type="button" className="practice" disabled={loading} onClick={() => void handleCreate(true)}>
+                Mit Bots üben
+              </button>
+            )}
           </form>
 
           {/* Join Room */}
@@ -155,7 +167,7 @@ export function LobbyScreen({ initialName, onJoined }: LobbyScreenProps) {
               <input
                 type="text"
                 aria-label="Raumcode"
-                maxLength={5}
+                maxLength={mockMode ? 4 : 5}
                 value={roomCodeInput}
                 onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
                 placeholder="Raumcode"

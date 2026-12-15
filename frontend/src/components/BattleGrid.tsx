@@ -1,3 +1,6 @@
+import { BoatSegment } from './Boat';
+import type { Draft } from './TurnPanel';
+import { footprint, inside, key as pointKey, shipCells as getShipCells } from '../geometry';
 import { useMemo, useState } from 'react';
 import type {
   CellMarkerDto,
@@ -12,13 +15,14 @@ interface BattleGridProps {
   state: GameStateResponse;
   myPlayerId: string;
   busy: boolean;
-  mode: 'MOVE' | 'SHOOT' | null;
+  mode: 'MOVE' | 'SHOOT' | 'TARGET' | null;
+  draft: Draft;
   selectedShipId: string | null;
   placementOrientation: Orientation;
   onSelectShip: (shipId: string | null) => void;
   onMoveShip: (shipId: string, direction: Direction) => void;
   onPlaceShip: (shipId: string, x: number, y: number, orientation: Orientation) => void;
-  onShoot: (x: number, y: number) => void;
+  onTarget: (x: number, y: number) => void;
 }
 
 interface ShipCellInfo {
@@ -27,17 +31,6 @@ interface ShipCellInfo {
   damaged: boolean;
   owner: PlayerPublicDto | undefined;
   isMine: boolean;
-}
-
-function getShipCells(ship: ShipDto): Array<{ x: number; y: number }> {
-  const list: Array<{ x: number; y: number }> = [];
-  for (let i = 0; i < ship.length; i++) {
-    list.push({
-      x: ship.orientation === 'HORIZONTAL' ? ship.x + i : ship.x,
-      y: ship.orientation === 'VERTICAL' ? ship.y + i : ship.y,
-    });
-  }
-  return list;
 }
 
 function coordKey(x: number, y: number): string {
@@ -49,13 +42,15 @@ export function BattleGrid({
   myPlayerId,
   busy,
   mode,
+  draft,
   selectedShipId,
   placementOrientation,
   onSelectShip,
   onMoveShip,
   onPlaceShip,
-  onShoot,
+  onTarget,
 }: BattleGridProps) {
+  const [zoom, setZoom] = useState(false);
   const [hoverCell, setHoverCell] = useState<{ x: number; y: number } | null>(null);
   const gridSize = state.gridSize;
 
@@ -81,6 +76,8 @@ export function BattleGrid({
     for (const ship of allVisible) {
       const cells = getShipCells(ship);
       cells.forEach((c, idx) => {
+        const existing = map.get(coordKey(c.x, c.y));
+        if (existing && !existing.ship.sunk && ship.sunk) return;
         map.set(coordKey(c.x, c.y), {
           ship,
           segmentIndex: idx,
@@ -98,11 +95,10 @@ export function BattleGrid({
     [state.myShips, selectedShipId],
   );
 
-  // Compute valid orthogonal move target cells for the selected ship during IN_PROGRESS
+  // Only visible obstructions can constrain the move preview.
   const moveTargets = useMemo(() => {
     const targets = new Map<string, Direction>();
     if (
-      state.phase !== 'IN_PROGRESS' ||
       mode !== 'MOVE' ||
       !selectedShip ||
       selectedShip.sunk ||
@@ -147,7 +143,7 @@ export function BattleGrid({
       }
     }
     return targets;
-  }, [state.phase, mode, selectedShip, gridSize, shipCellMap]);
+  }, [mode, selectedShip, gridSize, shipCellMap]);
 
   // Preview only visible constraints. The server validates the actual placement.
   const placementPreview = useMemo(() => {
@@ -165,7 +161,7 @@ export function BattleGrid({
     const occupant = shipCellMap.get(key);
 
     if (state.phase === 'PLACEMENT') {
-      if (occupant?.isMine) {
+      if (occupant?.isMine && occupant.ship.id !== selectedShipId) {
         onSelectShip(occupant.ship.id);
         return;
       }
@@ -182,12 +178,23 @@ export function BattleGrid({
       } else if (occupant?.isMine && !occupant.ship.sunk) {
         onSelectShip(occupant.ship.id === selectedShipId ? null : occupant.ship.id);
       }
-    } else if (mode === 'SHOOT' && !(occupant?.isMine && !occupant.ship.sunk)) {
+    } else if (mode === 'TARGET' || (mode === 'SHOOT' && !(occupant?.isMine && !occupant.ship.sunk))) {
       // The current server rejects targeting your own active boats.
-      onShoot(x, y);
+      onTarget(x, y);
     }
   };
 
+  const contacts = new Set(state.equipment?.contacts.map(pointKey));
+  const scan = new Set(state.equipment?.scan.map(pointKey));
+  const shields = new Set(state.equipment?.shields.flatMap((s) => s.cells.map(pointKey)));
+  const anchor = draft.target ?? hoverCell;
+  const area = state.turn?.salvo ? 'SALVO'
+    : draft.tool === 'SONAR_PING' || draft.tool === 'SHIELD' ? draft.tool : null;
+  const preview = new Set(mode === 'TARGET' && anchor
+    ? (area ? footprint(area, anchor, gridSize, draft.orientation) : [anchor]).map(pointKey) : []);
+  const bounds = state.zone.bounds ?? {
+    top: state.zone.safeMin, left: state.zone.safeMin, bottom: state.zone.safeMax, right: state.zone.safeMax,
+  };
   const colLetters = Array.from({ length: gridSize }, (_, i) => String.fromCharCode(65 + i));
   const directionArrow: Record<Direction, string> = {
     UP: '▲',
@@ -196,190 +203,120 @@ export function BattleGrid({
     RIGHT: '►',
   };
 
+  const columns = { gridTemplateColumns: `22px repeat(${gridSize}, minmax(0, 1fr))` };
   return (
     <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 md:p-4 shadow-2xl select-none">
-      {/* Column headers */}
-      <div
-        className="grid gap-1 mb-1"
-        style={{ gridTemplateColumns: `28px repeat(${gridSize}, minmax(0, 1fr))` }}
-      >
-        <div />
-        {colLetters.map((letter) => (
-          <div
-            key={letter}
-            className="text-center text-[10px] md:text-xs font-mono font-bold text-slate-400"
-          >
-            {letter}
+      <button type="button" className="mb-2 lg:hidden text-xs font-bold text-cyan-200"
+        aria-pressed={zoom} onClick={() => setZoom(!zoom)}>
+        {zoom ? '− Ganze Karte' : '+ Karte vergrößern'}
+      </button>
+      <div className={zoom ? 'map-scroll' : ''}>
+        <div style={{ '--map-width': (22 + gridSize * 36) + 'px' } as React.CSSProperties}>
+          {/* Column headers */}
+          <div className="grid mb-1" style={columns}>
+            <div />
+            {colLetters.map((letter) => (
+              <div
+                key={letter}
+                className="text-center text-[10px] md:text-xs font-mono font-bold text-slate-400"
+              >
+                {letter}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
 
-      {/* Rows */}
-      <div className="space-y-1">
-        {Array.from({ length: gridSize }, (_, y) => (
-          <div
-            key={y}
-            className="grid gap-1 items-center"
-            style={{ gridTemplateColumns: `28px repeat(${gridSize}, minmax(0, 1fr))` }}
-          >
-            <div className="text-right pr-1.5 text-[10px] md:text-xs font-mono font-bold text-slate-400">
-              {y + 1}
-            </div>
+          {/* Rows */}
+          <div className="sea">
+            {Array.from({ length: gridSize }, (_, y) => (
+              <div
+                key={y}
+                className="grid items-center"
+                style={columns}
+              >
+                <div className="text-right pr-1.5 text-[10px] md:text-xs font-mono font-bold text-slate-400">
+                  {y + 1}
+                </div>
 
-            {Array.from({ length: gridSize }, (__, x) => {
-              const key = coordKey(x, y);
-              const occupant = shipCellMap.get(key);
-              const marker = markerMap.get(key);
-              const moveDir = moveTargets.get(key);
-              const isStorm =
-                state.zone.enabled &&
-                (x < state.zone.safeMin ||
-                  y < state.zone.safeMin ||
-                  x > state.zone.safeMax ||
-                  y > state.zone.safeMax);
-              const isNextStormRing =
-                state.zone.enabled &&
-                state.zone.shrinksAfterRound &&
-                !isStorm &&
-                (x === state.zone.safeMin ||
-                  y === state.zone.safeMin ||
-                  x === state.zone.safeMax ||
-                  y === state.zone.safeMax);
-
-              const isSelectedShipCell = occupant?.isMine && occupant.ship.id === selectedShipId;
-              const canShootHere = mode === 'SHOOT' && !(occupant?.isMine && !occupant.ship.sunk);
-              const isFreshMarker = marker && marker.round >= state.roundNumber - 1;
-
-              let cellBg = 'bg-slate-950/90 hover:bg-slate-800/80 border-slate-800/90';
-              if (isStorm) {
-                cellBg = 'storm-pattern border-rose-500/40';
-              } else if (isNextStormRing) {
-                cellBg = 'bg-amber-950/30 border-amber-500/50 animate-pulse-slow';
-              }
-
-              if (moveDir) {
-                cellBg =
-                  'bg-emerald-500/25 hover:bg-emerald-400/40 border-emerald-400 ring-1 ring-emerald-400/60 cursor-pointer';
-              } else if (placementPreview?.keys.has(key)) {
-                cellBg = placementPreview.invalid
-                  ? 'bg-rose-400/30 border-rose-300'
-                  : 'bg-cyan-400/30 border-cyan-300';
-              } else if (canShootHere) {
-                cellBg += ' hover:border-cyan-300 hover:bg-cyan-500/20 cursor-pointer';
-              }
-
-              const shipColor = occupant?.owner?.color ?? '#22d3ee';
-
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  disabled={busy || (state.phase !== 'PLACEMENT' && mode === null) || (mode === 'SHOOT' && !canShootHere)}
-                  onMouseEnter={() => setHoverCell({ x, y })}
-                  onMouseLeave={() => setHoverCell(null)}
-                  onClick={() => handleCellClick(x, y)}
-                  title={
-                    marker
-                      ? `${colLetters[x]}${y + 1} · Runde ${marker.round}: ${marker.shooterName} (${marker.outcome})`
-                      : `${colLetters[x]}${y + 1}`
-                  }
-                  className={`relative aspect-square w-full rounded-md border flex items-center justify-center transition-all ${cellBg}`}
-                >
-                  {/* Ship segment */}
-                  {occupant && (
-                    <div
-                      className={`absolute inset-0.5 rounded-sm flex items-center justify-center transition-transform ${
-                        isSelectedShipCell ? 'ring-2 ring-white scale-[1.03]' : ''
-                      } ${occupant.ship.sunk ? 'opacity-45 grayscale' : ''}`}
-                      style={{
-                        backgroundColor: occupant.damaged
-                          ? '#dc2626'
-                          : occupant.isMine
-                            ? shipColor
-                            : `${shipColor}cc`,
-                        boxShadow:
-                          occupant.isMine && !occupant.ship.sunk && !occupant.damaged
-                            ? `0 0 10px ${shipColor}55`
-                            : undefined,
-                      }}
+                {Array.from({ length: gridSize }, (__, x) => {
+                  const key = coordKey(x, y);
+                  const occupant = shipCellMap.get(key);
+                  const marker = markerMap.get(key);
+                  const moveDir = moveTargets.get(key);
+                  const isStorm = state.zone.enabled && !inside({ x, y }, bounds);
+                  const isNextStormRing = !isStorm && state.zone.enabled && state.zone.shrinksAfterRound &&
+                    (state.zone.nextBounds ? !inside({ x, y }, state.zone.nextBounds)
+                      : x === bounds.left || y === bounds.top || x === bounds.right || y === bounds.bottom);
+                  const selected = occupant?.isMine && occupant.ship.id === selectedShipId
+                    && (state.phase === 'PLACEMENT' || mode === 'MOVE');
+                  const canShootHere = mode === 'SHOOT' && !(occupant?.isMine && !occupant.ship.sunk);
+                  const bounce = state.bounce?.shipId === occupant?.ship.id ? state.bounce : undefined;
+                  const cellBg = [
+                    isStorm ? 'storm-pattern' : isNextStormRing ? 'next-ring' : '',
+                    moveDir && 'move-cell', selected && 'chosen-boat', scan.has(key) && 'scan',
+                    shields.has(key) && 'protected-cell', preview.has(key) && 'target-area',
+                    draft.target && pointKey(draft.target) === key && 'target-anchor',
+                    placementPreview?.keys.has(key) && (placementPreview.invalid ? 'bad-placement' : 'target-area'),
+                  ].filter(Boolean).join(' ');
+                  const label = [
+                    colLetters[x] + (y + 1),
+                    occupant && occupant.ship.name + (occupant.damaged ? ' · Ballon fehlt' : ' · Ballon'),
+                    contacts.has(key) && 'Kontakt', shields.has(key) && 'Geschützt',
+                    marker && 'Runde ' + marker.round + ' · ' + marker.outcome,
+                  ].filter(Boolean).join(' · ');
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={busy || (state.phase !== 'PLACEMENT' && mode === null) || (mode === 'SHOOT' && !canShootHere)}
+                      onMouseEnter={() => setHoverCell({ x, y })}
+                      onMouseLeave={() => setHoverCell(null)}
+                      onFocus={() => setHoverCell({ x, y })}
+                      onBlur={() => setHoverCell(null)}
+                      aria-label={label}
+                      onClick={() => handleCellClick(x, y)}
+                      title={
+                        marker
+                          ? `${colLetters[x]}${y + 1} · Runde ${marker.round}: ${marker.shooterName} (${marker.outcome})`
+                          : `${colLetters[x]}${y + 1}`
+                      }
+                      className={`water-cell ${cellBg}`}
                     >
-                      {occupant.damaged ? (
-                        <span className="text-[11px] md:text-xs font-black text-amber-200 drop-shadow">
-                          ✕
+                      {occupant && (
+                        <span key={bounce?.id} className={`boat-wrap ${occupant.ship.sunk ? 'out' : ''}`}
+                          data-bounce={bounce?.direction}>
+                          <BoatSegment index={occupant.segmentIndex} length={occupant.ship.length}
+                            orientation={occupant.ship.orientation} popped={occupant.damaged}
+                            color={occupant.owner?.color ?? '#22d3ee'} />
                         </span>
-                      ) : (
-                        <span className="w-1.5 h-1.5 rounded-full bg-slate-950/60" />
                       )}
-                    </div>
-                  )}
+                      {contacts.has(key) && <span className="contact">◆</span>}
+                      {/* Move arrow overlay */}
+                      {moveDir && (
+                        <span className="relative z-10 text-xs md:text-sm font-black text-slate-950 drop-shadow">
+                          {directionArrow[moveDir]}
+                        </span>
+                      )}
 
-                  {/* Move arrow overlay */}
-                  {moveDir && (
-                    <span className="relative z-10 text-xs md:text-sm font-black text-emerald-200 drop-shadow">
-                      {directionArrow[moveDir]}
-                    </span>
-                  )}
-
-                  {/* Shot marker overlay (when not covered by own intact ship, or shown in corner) */}
-                  {marker && !moveDir && (
-                    <div
-                      className={`${occupant ? 'absolute top-0 right-0 bg-slate-950 rounded-sm p-px' : 'relative'} z-10 flex flex-col items-center justify-center pointer-events-none ${
-                        isFreshMarker ? 'opacity-100' : 'opacity-65'
-                      }`}
-                    >
-                      {marker.outcome === 'MISS' && (
-                        <span className="w-2.5 h-2.5 rounded-full border-2 border-sky-300/80 bg-sky-400/20" />
-                      )}
-                      {(marker.outcome === 'HIT' || marker.outcome === 'ALREADY_HIT') && (
-                        <span className="text-xs md:text-sm font-black text-orange-400 drop-shadow">
-                          ✹
+                      {marker && !moveDir && (
+                        <span key={marker.round + marker.outcome + marker.shooterName}
+                          className={`mark ${marker.outcome} ${occupant || contacts.has(key) ? 'corner' : ''}`}>
+                          {marker.outcome === 'MISS' ? '○' : marker.outcome === 'BLOCKED' ? '⬡'
+                            : marker.outcome === 'SUNK' ? '⚑' : '✹'}
                         </span>
                       )}
-                      {marker.outcome === 'SUNK' && (
-                        <span className="text-xs md:text-sm font-black text-rose-400 drop-shadow">
-                          ⚑
-                        </span>
-                      )}
-                      {!occupant && (
-                        <span className="text-[8px] leading-none font-mono text-slate-300/90 mt-0.5">
-                          R{marker.round}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </button>
-              );
-            })}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
 
-      {/* Legend */}
-      <div className="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-400">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-3 h-3 rounded-sm bg-cyan-400 inline-block" /> Eigene Schiffe
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-3 h-3 rounded-sm bg-red-600 inline-block text-center text-[9px] leading-3 text-amber-200 font-bold">
-            ✕
-          </span>{' '}
-          Beschädigt
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full border-2 border-sky-300 inline-block" /> Wasser
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="text-orange-400 font-bold">✹</span> Treffer (Runde)
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="text-rose-400 font-bold">⚑</span> Ausgeschieden
-        </span>
-        {state.zone.enabled && (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-sm storm-pattern border border-rose-500/50 inline-block" />{' '}
-            Sturmzone
-          </span>
-        )}
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300 pt-3">
+        <span>○ Wasser</span><span>✹ Ballon geplatzt</span><span>⚑ Ausgeschieden</span>
+        {state.equipment && <><span>◆ Kontakt</span><span>⬡ Geschützt</span></>}
+        {state.zone.enabled && <span>▧ Sturm</span>}
       </div>
     </div>
   );

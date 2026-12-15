@@ -1,3 +1,4 @@
+import { mockMode } from './api/mode';
 import { useEffect, useState } from 'react';
 import { gameApi } from './api/gameApi';
 import { GameRoom } from './components/GameRoom';
@@ -10,7 +11,7 @@ interface SavedSession {
   playerName: string;
 }
 
-const SESSION_KEY = 'battleship_royale_session';
+const SESSION_KEY = mockMode ? 'friendships_mock_session' : 'battleship_royale_session';
 
 function loadSavedSession(): SavedSession | null {
   try {

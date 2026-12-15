@@ -1,3 +1,4 @@
+import { mockMode } from '../api/mode';
 import type { GameSummaryDto } from '../types/game';
 
 type Settings = Pick<GameSummaryDto, 'gridSize' | 'maxPlayers' | 'stormEnabled'>;
@@ -10,10 +11,11 @@ interface RoomSettingsProps {
 }
 
 const gridSizes = [14, 18, 22];
+const recommendedGrid = (players: number) => players <= 4 ? 14 : players <= 6 ? 18 : 22;
 const capacities = import.meta.env.DEV ? [2, 3, 4, 5, 6, 7, 8] : [3, 4, 5, 6, 7, 8];
 // CreateGameRequest and UpdateSettingsRequest still enforce the prototype limits.
-const serverMaxGrid = 16;
-const serverMaxPlayers = 6;
+const serverMaxGrid = mockMode ? 22 : 16;
+const serverMaxPlayers = mockMode ? 8 : 6;
 
 export function RoomSettings({ value, playerCount, disabled, onChange }: RoomSettingsProps) {
   const { gridSize, maxPlayers, stormEnabled } = value;
@@ -41,7 +43,11 @@ export function RoomSettings({ value, playerCount, disabled, onChange }: RoomSet
           Max. Spieler
           <select
             value={maxPlayers}
-            onChange={(e) => onChange({ ...value, maxPlayers: Number(e.target.value) })}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              const autoSize = mockMode && gridSize === recommendedGrid(maxPlayers);
+              onChange({ ...value, maxPlayers: next, gridSize: autoSize ? recommendedGrid(next) : gridSize });
+            }}
             className="mt-1.5 w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2.5 text-sm text-white"
           >
             {!capacities.includes(maxPlayers) && (
@@ -56,7 +62,9 @@ export function RoomSettings({ value, playerCount, disabled, onChange }: RoomSet
         </label>
       </div>
       <p className="text-xs text-slate-400">
-        18 × 18, 22 × 22 und mehr als 6 Spieler benötigen ein Server-Update.
+        {mockMode
+          ? 'Empfohlen: 14 × 14 bis 4, 18 × 18 bis 6 und 22 × 22 bis 8 Spieler.'
+          : '18 × 18, 22 × 22 und mehr als 6 Spieler benötigen ein Server-Update.'}
       </p>
       <label className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 px-4 py-3 cursor-pointer">
         <span>
