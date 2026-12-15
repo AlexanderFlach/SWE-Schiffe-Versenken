@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { gameApi } from '../api/gameApi';
 import type { Direction, GameStateResponse, Orientation, ShipDto } from '../types/game';
 import { BattleGrid } from './BattleGrid';
+import { RoomSettings } from './RoomSettings';
 
 interface GameRoomProps {
   roomCode: string;
@@ -24,6 +25,11 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
   const isHost = state.hostId === playerId;
   const isMyTurn = state.phase === 'IN_PROGRESS' && state.currentTurnPlayerId === playerId;
 
+  const minimumPlayers = import.meta.env.DEV && state.maxPlayers === 2 ? 2 : 3;
+  const hasMoved = state.myShips.some((ship) => ship.movedThisTurn);
+  const canAct = isMyTurn && !state.hasShotThisTurn;
+  const effectiveMode = canAct ? (hasMoved ? 'SHOOT' : mode) : null;
+
   const effectiveSelectedShipId =
     selectedShipId && state.myShips.some((s) => s.id === selectedShipId)
       ? selectedShipId
@@ -31,18 +37,24 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
         ? state.myShips[0].id
         : null;
 
-  const effectiveMode: 'MOVE' | 'SHOOT' =
-    state.phase === 'IN_PROGRESS' &&
-    isMyTurn &&
-    !state.hasShotThisTurn &&
-    state.myShips.every((s) => s.sunk || s.movedThisTurn)
-      ? 'SHOOT'
-      : mode;
+  function turnHint() {
+    if (!isMyTurn) return 'Warte auf deinen Zug.';
+    if (state.hasShotThisTurn) {
+      return busy ? 'Zug wird weitergegeben …' : 'Feld bestätigt. Gib den Zug weiter.';
+    }
+    return effectiveMode === 'MOVE'
+      ? 'Bewege ein Boot um ein Feld oder wechsle direkt zur Feldwahl.'
+      : 'Wähle ein Feld. Danach endet dein Zug automatisch.';
+  }
 
-  // Poll game state every 750ms
+  // Discard pending polls during actions so old turn flags cannot re-enable controls.
   useEffect(() => {
+    if (busy) return;
+    let pending = false;
     let active = true;
     const poll = async () => {
+      if (pending) return;
+      pending = true;
       try {
         const next = await gameApi.getState(roomCode, playerId);
         if (active) {
@@ -50,6 +62,8 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
         }
       } catch {
         // Keep last state on transient glitch
+      } finally {
+        pending = false;
       }
     };
     const timer = window.setInterval(() => void poll(), 750);
@@ -57,17 +71,14 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
       active = false;
       window.clearInterval(timer);
     };
-  }, [roomCode, playerId]);
+  }, [roomCode, playerId, busy]);
 
-  const runAction = async (fn: () => Promise<GameStateResponse>, successText?: string) => {
+  const runAction = async (fn: () => Promise<GameStateResponse>) => {
+    if (busy) return;
     setBusy(true);
     setBanner(null);
     try {
-      const next = await fn();
-      setState(next);
-      if (successText) {
-        setBanner({ text: successText, tone: 'info' });
-      }
+      setState(await fn());
     } catch (err) {
       setBanner({
         text: err instanceof Error ? err.message : 'Aktion fehlgeschlagen.',
@@ -85,42 +96,36 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
       if (ship) {
         setPlacementOrientation(ship.orientation);
       }
-      if (state.phase === 'IN_PROGRESS') {
-        setMode('MOVE');
-      }
     }
   };
 
   const handleMoveShip = (shipId: string, direction: Direction) => {
+    if (effectiveMode !== 'MOVE') return;
     void runAction(() => gameApi.moveShip(roomCode, playerId, shipId, direction));
-  };
-
-  const handleRotateShip = (shipId: string) => {
-    void runAction(() => gameApi.rotateShip(roomCode, playerId, shipId));
   };
 
   const handlePlaceShip = (shipId: string, x: number, y: number, orientation: Orientation) => {
     void runAction(() => gameApi.placeShip(roomCode, playerId, shipId, x, y, orientation));
   };
 
-  const handleShoot = async (x: number, y: number) => {
-    setBusy(true);
-    setBanner(null);
-    try {
+  const handleShoot = (x: number, y: number) => {
+    if (effectiveMode !== 'SHOOT') return;
+    void runAction(async () => {
       const res = await gameApi.shoot(roomCode, playerId, x, y);
-      setState(res.state);
+      setMode('MOVE');
       setBanner({
         text: res.message,
         tone: res.outcome === 'HIT' || res.outcome === 'SUNK' ? 'hit' : 'info',
       });
-    } catch (err) {
-      setBanner({
-        text: err instanceof Error ? err.message : 'Schuss fehlgeschlagen.',
-        tone: 'error',
-      });
-    } finally {
-      setBusy(false);
-    }
+
+      // The prototype requires an explicit handoff. Keep the confirmed shot even if it fails.
+      const next = res.state;
+      if (next.phase === 'IN_PROGRESS' && next.currentTurnPlayerId === playerId && next.hasShotThisTurn) {
+        setState(next);
+        return gameApi.endTurn(roomCode, playerId);
+      }
+      return next;
+    });
   };
 
   const selectedShip: ShipDto | undefined = state.myShips.find(
@@ -188,7 +193,7 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                   <h2 className="text-2xl font-bold text-white">Wartelobby</h2>
                   <p className="text-sm text-slate-400">
                     Teile den Code <span className="font-mono text-cyan-300 font-bold">{state.roomCode}</span>{' '}
-                    mit deinen Mitspielern (min. 2 Spieler).
+                    mit deinen Mitspielern. Start ab {minimumPlayers} Spielern.
                   </p>
                 </div>
                 <div className="text-sm font-semibold text-slate-300 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800">
@@ -234,17 +239,19 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
 
               <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800">
                 <div className="text-xs text-slate-400">
-                  Jeder Spieler erhält 3 Schiffe (Kreuzer 3, Zerstörer 2, U-Boot 2) auf einem gemeinsamen Grid.
+                  {isHost && state.maxPlayers < minimumPlayers
+                    ? 'Erhöhe die maximale Spielerzahl auf mindestens 3.'
+                    : 'Alle platzieren ihre Boote gleichzeitig und verdeckt.'}
                 </div>
                 {isHost ? (
                   <button
                     type="button"
-                    disabled={busy || state.players.length < 2}
+                    disabled={busy || state.players.length < minimumPlayers}
                     onClick={() => void runAction(() => gameApi.startPlacement(roomCode, playerId))}
                     className="rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-bold px-6 py-3 text-sm transition cursor-pointer"
                   >
-                    {state.players.length < 2
-                      ? 'Warte auf min. 2. Spieler...'
+                    {state.players.length < minimumPlayers
+                      ? `Warte auf ${minimumPlayers} Spieler …`
                       : 'Flottenaufstellung starten →'}
                   </button>
                 ) : (
@@ -258,89 +265,24 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
             {/* Settings Panel */}
             <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 space-y-4">
               <h3 className="text-lg font-bold text-white">Arena-Einstellungen</h3>
-              <div className="space-y-3 text-sm">
-                <div className="flex justify-between items-center py-2 border-b border-slate-800">
-                  <span className="text-slate-400">Spielfeldgröße</span>
-                  {isHost ? (
-                    <select
-                      value={state.gridSize}
-                      onChange={(e) =>
-                        void runAction(() =>
-                          gameApi.updateSettings(roomCode, playerId, {
-                            gridSize: Number(e.target.value),
-                            maxPlayers: state.maxPlayers,
-                            stormEnabled: state.zone.enabled,
-                          }),
-                        )
-                      }
-                      className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-white"
-                    >
-                      {[10, 12, 14, 16].map((sz) => (
-                        <option key={sz} value={sz}>
-                          {sz}×{sz}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <span className="font-semibold text-white">
-                      {state.gridSize}×{state.gridSize}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex justify-between items-center py-2 border-b border-slate-800">
-                  <span className="text-slate-400">Max. Spieler</span>
-                  {isHost ? (
-                    <select
-                      value={state.maxPlayers}
-                      onChange={(e) =>
-                        void runAction(() =>
-                          gameApi.updateSettings(roomCode, playerId, {
-                            gridSize: state.gridSize,
-                            maxPlayers: Number(e.target.value),
-                            stormEnabled: state.zone.enabled,
-                          }),
-                        )
-                      }
-                      className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-white"
-                    >
-                      {[2, 3, 4, 5, 6]
-                        .filter((n) => n >= state.players.length)
-                        .map((n) => (
-                          <option key={n} value={n}>
-                            {n}
-                          </option>
-                        ))}
-                    </select>
-                  ) : (
-                    <span className="font-semibold text-white">{state.maxPlayers}</span>
-                  )}
-                </div>
-
-                <div className="flex justify-between items-center py-2">
-                  <span className="text-slate-400">Battle-Royale-Sturm</span>
-                  {isHost ? (
-                    <input
-                      type="checkbox"
-                      checked={state.zone.enabled}
-                      onChange={(e) =>
-                        void runAction(() =>
-                          gameApi.updateSettings(roomCode, playerId, {
-                            gridSize: state.gridSize,
-                            maxPlayers: state.maxPlayers,
-                            stormEnabled: e.target.checked,
-                          }),
-                        )
-                      }
-                      className="h-4 w-4 accent-cyan-400 cursor-pointer"
-                    />
-                  ) : (
-                    <span className="font-semibold text-white">
-                      {state.zone.enabled ? 'Aktiv' : 'Aus'}
-                    </span>
-                  )}
-                </div>
-              </div>
+              {isHost ? (
+                <RoomSettings
+                  value={{
+                    gridSize: state.gridSize,
+                    maxPlayers: state.maxPlayers,
+                    stormEnabled: state.zone.enabled,
+                  }}
+                  playerCount={state.players.length}
+                  disabled={busy}
+                  onChange={(settings) =>
+                    void runAction(() => gameApi.updateSettings(roomCode, playerId, settings))
+                  }
+                />
+              ) : (
+                <p className="text-sm text-slate-300">
+                  {state.gridSize} × {state.gridSize} · Max. {state.maxPlayers} Spieler · Sturm {state.zone.enabled ? 'an' : 'aus'}
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -355,15 +297,16 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                 <div className="rounded-2xl bg-cyan-500/10 border border-cyan-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="font-bold text-cyan-300 text-sm">
-                      Flottenaufstellung (Alle auf demselben Feld!)
+                      Boote verdeckt platzieren
                     </div>
                     <div className="text-xs text-slate-300">
-                      Klicke ein Schiff an und wähle ein Zielfeld, oder nutze „Zufällig“ und klicke auf Bereit.
+                      Wähle ein Boot und ein Startfeld oder nutze „Zufällig“. Wenn alle bereit sind, beginnt das Spiel.
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() =>
                         setPlacementOrientation((o) =>
                           o === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL',
@@ -417,56 +360,43 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                         isMyTurn ? 'text-emerald-300' : 'text-slate-200'
                       }`}
                     >
-                      {isMyTurn
-                        ? 'DEIN ZUG! Bewege bis zu 3 Schiffe & feuere 1×'
-                        : `Am Zug: ${state.currentTurnPlayerName ?? '-'}`}
+                      {isMyTurn ? 'Dein Zug' : `Am Zug: ${state.currentTurnPlayerName ?? '–'}`}
                     </div>
-                    <div className="text-xs text-slate-400">
-                      {isMyTurn
-                        ? state.hasShotThisTurn
-                          ? 'Schuss abgegeben ✓ – Du kannst noch Schiffe bewegen oder den Zug beenden.'
-                          : 'Schiffe einzeln auswählen zum Bewegen oder in den Schieß-Modus wechseln.'
-                        : 'Warte auf die Aktion des aktiven Spielers...'}
+                    <div className="text-xs text-slate-300" role="status">
+                      {turnHint()}
                     </div>
                   </div>
 
-                  {isMyTurn && (
-                    <div className="flex items-center gap-2">
-                      <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
-                        <button
-                          type="button"
-                          onClick={() => setMode('MOVE')}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                            effectiveMode === 'MOVE'
-                              ? 'bg-emerald-500 text-slate-950'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          Bewegen
-                        </button>
-                        <button
-                          type="button"
-                          disabled={state.hasShotThisTurn}
-                          onClick={() => setMode('SHOOT')}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40 ${
-                            effectiveMode === 'SHOOT'
-                              ? 'bg-rose-500 text-white'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          {state.hasShotThisTurn ? 'Geschossen ✓' : 'Schießen'}
-                        </button>
-                      </div>
-
+                  {canAct && (
+                    <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
                       <button
                         type="button"
-                        disabled={busy || !state.hasShotThisTurn}
-                        onClick={() => void runAction(() => gameApi.endTurn(roomCode, playerId))}
-                        className="rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-35 text-slate-950 font-bold px-4 py-2 text-xs transition cursor-pointer"
+                        disabled={busy || hasMoved}
+                        aria-pressed={effectiveMode === 'MOVE'}
+                        onClick={() => setMode('MOVE')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-300 aria-pressed:bg-emerald-500 aria-pressed:text-slate-950 disabled:opacity-60 cursor-pointer"
                       >
-                        Zug beenden →
+                        {hasMoved ? 'Bewegt ✓' : 'Bewegen'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-pressed={effectiveMode === 'SHOOT'}
+                        onClick={() => setMode('SHOOT')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-300 aria-pressed:bg-cyan-400 aria-pressed:text-slate-950 cursor-pointer"
+                      >
+                        Feld wählen
                       </button>
                     </div>
+                  )}
+                  {isMyTurn && state.hasShotThisTurn && !busy && (
+                    <button
+                      type="button"
+                      onClick={() => void runAction(() => gameApi.endTurn(roomCode, playerId))}
+                      className="rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold px-4 py-2 text-xs cursor-pointer"
+                    >
+                      Zug weitergeben
+                    </button>
                   )}
                 </div>
               )}
@@ -475,10 +405,10 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                 <div className="rounded-2xl bg-amber-500/15 border border-amber-400/50 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="text-xs uppercase tracking-wider font-bold text-amber-300">
-                      Battle Royale Beendet
+                      Spiel beendet
                     </div>
                     <div className="text-xl font-extrabold text-white">
-                      🏆 {state.winnerName ?? 'Unbekannt'} gewinnt die Seeschlacht!
+                      🏆 {state.winnerName ?? 'Unbekannt'} gewinnt!
                     </div>
                     <div className="text-xs text-slate-300">
                       Alle Schiffe auf dem Spielfeld sind jetzt aufgedeckt.
@@ -491,7 +421,7 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                       onClick={() => void runAction(() => gameApi.rematch(roomCode, playerId))}
                       className="rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-5 py-2.5 text-sm transition cursor-pointer"
                     >
-                      Neues Gefecht (Lobby)
+                      Neue Runde (Lobby)
                     </button>
                   )}
                 </div>
@@ -514,27 +444,27 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
               <BattleGrid
                 state={state}
                 myPlayerId={playerId}
-                isMyTurn={isMyTurn}
+                busy={busy}
                 mode={effectiveMode}
                 selectedShipId={effectiveSelectedShipId}
                 placementOrientation={placementOrientation}
                 onSelectShip={handleSelectShip}
                 onMoveShip={handleMoveShip}
                 onPlaceShip={handlePlaceShip}
-                onShoot={(x, y) => void handleShoot(x, y)}
+                onShoot={handleShoot}
               />
             </div>
 
-            {/* Right Sidebar: My 3 Ships + Players + Combat Log */}
+            {/* Right Sidebar: Fleet + Players + Combat Log */}
             <div className="lg:col-span-5 xl:col-span-5 space-y-4">
-              {/* My 3 Ships Control */}
+              {/* Fleet Control */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold uppercase tracking-wider text-slate-300">
-                    Deine 3 Schiffe
+                    Deine Boote
                   </h3>
                   <span className="text-xs text-slate-400">
-                    {state.myShips.filter((s) => !s.sunk).length}/3 aktiv
+                    {state.myShips.filter((s) => !s.sunk).length}/{state.myShips.length} aktiv
                   </span>
                 </div>
 
@@ -542,10 +472,13 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                   {state.myShips.map((ship) => {
                     const isSelected = ship.id === effectiveSelectedShipId;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={ship.id}
+                        disabled={busy || (state.phase !== 'PLACEMENT' && effectiveMode !== 'MOVE') || ship.sunk}
+                        aria-pressed={isSelected}
                         onClick={() => handleSelectShip(ship.id)}
-                        className={`rounded-xl border p-3 transition cursor-pointer ${
+                        className={`block w-full text-left rounded-xl border p-3 transition enabled:cursor-pointer ${
                           ship.sunk
                             ? 'bg-slate-950/50 border-slate-800/60 opacity-50'
                             : isSelected
@@ -553,10 +486,10 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                               : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
+                        <span className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex items-center gap-2.5">
                             <span className="font-bold text-sm text-white">{ship.name}</span>
-                            <div className="flex gap-1">
+                            <span className="flex gap-1">
                               {ship.damaged.map((dmg, idx) => (
                                 <span
                                   key={idx}
@@ -565,92 +498,66 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                                   }`}
                                 />
                               ))}
-                            </div>
-                          </div>
-
-                          <span
-                            className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
-                              ship.sunk
-                                ? 'bg-rose-500/20 text-rose-300'
-                                : ship.movedThisTurn
-                                  ? 'bg-slate-800 text-slate-400'
-                                  : 'bg-emerald-500/20 text-emerald-300'
-                            }`}
-                          >
-                            {ship.sunk
-                              ? 'Versenkt'
-                              : ship.movedThisTurn
-                                ? 'Bewegt ✓'
-                                : 'Bewegung frei'}
+                            </span>
                           </span>
-                        </div>
-                      </div>
+
+                          <span className="text-xs text-slate-300">
+                            {ship.sunk ? 'Ausgeschieden'
+                              : isMyTurn && ship.movedThisTurn ? 'Bewegt ✓'
+                              : `${ship.damaged.filter((d) => !d).length}/${ship.length} intakt`}
+                          </span>
+                        </span>
+                      </button>
                     );
                   })}
                 </div>
 
-                {/* D-Pad Movement Controls for selected ship */}
-                {state.phase === 'IN_PROGRESS' &&
-                  isMyTurn &&
-                  selectedShip &&
-                  !selectedShip.sunk &&
-                  !selectedShip.movedThisTurn && (
-                    <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
-                      <div className="text-xs text-slate-300">
-                        <div className="font-semibold text-white">{selectedShip.name} steuern</div>
-                        <div className="text-slate-400">
-                          Klicke ein grünes Feld im Grid oder nutze die Tasten:
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <div className="grid grid-cols-3 gap-1 w-24">
-                          <div />
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleMoveShip(selectedShip.id, 'UP')}
-                            className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
-                          >
-                            ▲
-                          </button>
-                          <div />
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleMoveShip(selectedShip.id, 'LEFT')}
-                            className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
-                          >
-                            ◄
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleMoveShip(selectedShip.id, 'DOWN')}
-                            className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
-                          >
-                            ▼
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleMoveShip(selectedShip.id, 'RIGHT')}
-                            className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
-                          >
-                            ►
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleRotateShip(selectedShip.id)}
-                          title="Schiff um 90° drehen"
-                          className="h-14 px-2.5 rounded-lg bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
-                        >
-                          ↻ 90°
-                        </button>
+                {effectiveMode === 'MOVE' && selectedShip && !selectedShip.sunk && (
+                  <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
+                    <div className="text-xs text-slate-300">
+                      <div className="font-semibold text-white">{selectedShip.name} steuern</div>
+                      <div className="text-slate-400">
+                        Wähle ein grünes Feld oder nutze die Pfeile.
                       </div>
                     </div>
-                  )}
+                    <div className="grid grid-cols-3 gap-1 w-24 shrink-0">
+                      <div />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleMoveShip(selectedShip.id, 'UP')}
+                        className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
+                      >
+                        ▲
+                      </button>
+                      <div />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleMoveShip(selectedShip.id, 'LEFT')}
+                        className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
+                      >
+                        ◄
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleMoveShip(selectedShip.id, 'DOWN')}
+                        className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
+                      >
+                        ▼
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleMoveShip(selectedShip.id, 'RIGHT')}
+                        className="h-7 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-xs font-bold cursor-pointer"
+                      >
+                        ►
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Players Roster */}
@@ -662,7 +569,6 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                   {state.players.map((p) => {
                     const activeTurn =
                       state.phase === 'IN_PROGRESS' && state.currentTurnPlayerId === p.id;
-                    const hpPct = p.maxHp > 0 ? Math.round((p.totalHp / p.maxHp) * 100) : 0;
                     return (
                       <div
                         key={p.id}
@@ -674,7 +580,7 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                               : 'bg-slate-950/70 border-slate-800'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-xs mb-1.5">
+                        <div className="flex flex-wrap gap-2 items-center justify-between text-xs">
                           <div className="flex items-center gap-2 font-semibold text-white">
                             <span
                               className="w-2.5 h-2.5 rounded-full"
@@ -705,15 +611,9 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                           </div>
                           <div className="text-slate-400">
                             {p.eliminated
-                              ? 'Eliminiert'
-                              : `${p.aliveShips}/3 Schiffe · ${p.kills} Kills`}
+                              ? 'Ausgeschieden'
+                              : `${p.aliveShips}/${p.totalShips} Boote`}
                           </div>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-all duration-300"
-                            style={{ width: `${hpPct}%`, backgroundColor: p.color }}
-                          />
                         </div>
                       </div>
                     );
@@ -724,7 +624,7 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
               {/* Combat Log */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2">
                 <h3 className="text-sm font-bold uppercase tracking-wider text-slate-300">
-                  Gefechtsprotokoll
+                  Spielverlauf
                 </h3>
                 <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1 text-xs">
                   {[...state.combatLog].reverse().map((entry) => (
@@ -744,7 +644,10 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                                 : 'text-slate-300'
                         }
                       >
-                        {entry.message}
+                        {/* Legacy storm messages name boats even before they are out (§1). */}
+                        {entry.type === 'STORM' && entry.message.endsWith(' erleidet Sturmschaden!')
+                          ? 'Ein Boot ist in den Sturm geraten.'
+                          : entry.message}
                       </span>
                     </div>
                   ))}

@@ -11,8 +11,8 @@ import type {
 interface BattleGridProps {
   state: GameStateResponse;
   myPlayerId: string;
-  isMyTurn: boolean;
-  mode: 'MOVE' | 'SHOOT';
+  busy: boolean;
+  mode: 'MOVE' | 'SHOOT' | null;
   selectedShipId: string | null;
   placementOrientation: Orientation;
   onSelectShip: (shipId: string | null) => void;
@@ -47,7 +47,7 @@ function coordKey(x: number, y: number): string {
 export function BattleGrid({
   state,
   myPlayerId,
-  isMyTurn,
+  busy,
   mode,
   selectedShipId,
   placementOrientation,
@@ -103,7 +103,7 @@ export function BattleGrid({
     const targets = new Map<string, Direction>();
     if (
       state.phase !== 'IN_PROGRESS' ||
-      !isMyTurn ||
+      mode !== 'MOVE' ||
       !selectedShip ||
       selectedShip.sunk ||
       selectedShip.movedThisTurn
@@ -147,23 +147,18 @@ export function BattleGrid({
       }
     }
     return targets;
-  }, [state.phase, isMyTurn, selectedShip, gridSize, shipCellMap]);
+  }, [state.phase, mode, selectedShip, gridSize, shipCellMap]);
 
-  // Placement ghost preview
-  const placementPreviewCells = useMemo(() => {
-    const set = new Set<string>();
-    if (state.phase !== 'PLACEMENT' || !selectedShip || !hoverCell) {
-      return set;
-    }
-    for (let i = 0; i < selectedShip.length; i++) {
-      const cx = placementOrientation === 'HORIZONTAL' ? hoverCell.x + i : hoverCell.x;
-      const cy = placementOrientation === 'VERTICAL' ? hoverCell.y + i : hoverCell.y;
-      if (cx >= 0 && cy >= 0 && cx < gridSize && cy < gridSize) {
-        set.add(coordKey(cx, cy));
-      }
-    }
-    return set;
-  }, [state.phase, selectedShip, hoverCell, placementOrientation, gridSize]);
+  // Preview only visible constraints. The server validates the actual placement.
+  const placementPreview = useMemo(() => {
+    if (state.phase !== 'PLACEMENT' || !selectedShip || !hoverCell) return null;
+    const cells = getShipCells({ ...selectedShip, ...hoverCell, orientation: placementOrientation });
+    const invalid = cells.some(({ x, y }) => {
+      const other = shipCellMap.get(coordKey(x, y));
+      return x >= gridSize || y >= gridSize || (other?.isMine && other.ship.id !== selectedShip.id);
+    });
+    return { keys: new Set(cells.map(({ x, y }) => coordKey(x, y))), invalid };
+  }, [state.phase, selectedShip, hoverCell, placementOrientation, gridSize, shipCellMap]);
 
   const handleCellClick = (x: number, y: number) => {
     const key = coordKey(x, y);
@@ -180,32 +175,16 @@ export function BattleGrid({
       return;
     }
 
-    if (state.phase !== 'IN_PROGRESS' || !isMyTurn) {
-      if (occupant?.isMine) {
-        onSelectShip(occupant.ship.id);
+    if (mode === 'MOVE') {
+      const moveDir = moveTargets.get(key);
+      if (moveDir && selectedShip) {
+        onMoveShip(selectedShip.id, moveDir);
+      } else if (occupant?.isMine && !occupant.ship.sunk) {
+        onSelectShip(occupant.ship.id === selectedShipId ? null : occupant.ship.id);
       }
-      return;
-    }
-
-    // In IN_PROGRESS & my turn:
-    const moveDir = moveTargets.get(key);
-    if (mode === 'MOVE' && moveDir && selectedShip) {
-      onMoveShip(selectedShip.id, moveDir);
-      return;
-    }
-
-    if (occupant?.isMine && !occupant.ship.sunk) {
-      onSelectShip(occupant.ship.id === selectedShipId ? null : occupant.ship.id);
-      return;
-    }
-
-    if (mode === 'SHOOT' && !state.hasShotThisTurn) {
+    } else if (mode === 'SHOOT' && !(occupant?.isMine && !occupant.ship.sunk)) {
+      // The current server rejects targeting your own active boats.
       onShoot(x, y);
-      return;
-    }
-
-    if (mode === 'MOVE' && moveDir && selectedShip) {
-      onMoveShip(selectedShip.id, moveDir);
     }
   };
 
@@ -251,8 +230,7 @@ export function BattleGrid({
               const key = coordKey(x, y);
               const occupant = shipCellMap.get(key);
               const marker = markerMap.get(key);
-              const moveDir = mode === 'MOVE' ? moveTargets.get(key) : undefined;
-              const isGhost = placementPreviewCells.has(key);
+              const moveDir = moveTargets.get(key);
               const isStorm =
                 state.zone.enabled &&
                 (x < state.zone.safeMin ||
@@ -269,13 +247,7 @@ export function BattleGrid({
                   y === state.zone.safeMax);
 
               const isSelectedShipCell = occupant?.isMine && occupant.ship.id === selectedShipId;
-              const canShootHere =
-                state.phase === 'IN_PROGRESS' &&
-                isMyTurn &&
-                mode === 'SHOOT' &&
-                !state.hasShotThisTurn &&
-                !(occupant?.isMine && !occupant.ship.sunk);
-
+              const canShootHere = mode === 'SHOOT' && !(occupant?.isMine && !occupant.ship.sunk);
               const isFreshMarker = marker && marker.round >= state.roundNumber - 1;
 
               let cellBg = 'bg-slate-950/90 hover:bg-slate-800/80 border-slate-800/90';
@@ -288,10 +260,12 @@ export function BattleGrid({
               if (moveDir) {
                 cellBg =
                   'bg-emerald-500/25 hover:bg-emerald-400/40 border-emerald-400 ring-1 ring-emerald-400/60 cursor-pointer';
-              } else if (isGhost) {
-                cellBg = 'bg-cyan-400/30 border-cyan-300';
+              } else if (placementPreview?.keys.has(key)) {
+                cellBg = placementPreview.invalid
+                  ? 'bg-rose-400/30 border-rose-300'
+                  : 'bg-cyan-400/30 border-cyan-300';
               } else if (canShootHere) {
-                cellBg += ' hover:border-rose-400 hover:bg-rose-500/20 cursor-crosshair';
+                cellBg += ' hover:border-cyan-300 hover:bg-cyan-500/20 cursor-pointer';
               }
 
               const shipColor = occupant?.owner?.color ?? '#22d3ee';
@@ -300,6 +274,7 @@ export function BattleGrid({
                 <button
                   key={key}
                   type="button"
+                  disabled={busy || (state.phase !== 'PLACEMENT' && mode === null) || (mode === 'SHOOT' && !canShootHere)}
                   onMouseEnter={() => setHoverCell({ x, y })}
                   onMouseLeave={() => setHoverCell(null)}
                   onClick={() => handleCellClick(x, y)}
@@ -348,21 +323,21 @@ export function BattleGrid({
                   {/* Shot marker overlay (when not covered by own intact ship, or shown in corner) */}
                   {marker && !moveDir && (
                     <div
-                      className={`relative z-10 flex flex-col items-center justify-center pointer-events-none ${
+                      className={`${occupant ? 'absolute top-0 right-0 bg-slate-950 rounded-sm p-px' : 'relative'} z-10 flex flex-col items-center justify-center pointer-events-none ${
                         isFreshMarker ? 'opacity-100' : 'opacity-65'
                       }`}
                     >
                       {marker.outcome === 'MISS' && (
                         <span className="w-2.5 h-2.5 rounded-full border-2 border-sky-300/80 bg-sky-400/20" />
                       )}
-                      {(marker.outcome === 'HIT' || marker.outcome === 'ALREADY_HIT') && !occupant && (
+                      {(marker.outcome === 'HIT' || marker.outcome === 'ALREADY_HIT') && (
                         <span className="text-xs md:text-sm font-black text-orange-400 drop-shadow">
                           ✹
                         </span>
                       )}
-                      {marker.outcome === 'SUNK' && !occupant && (
+                      {marker.outcome === 'SUNK' && (
                         <span className="text-xs md:text-sm font-black text-rose-400 drop-shadow">
-                          ☠
+                          ⚑
                         </span>
                       )}
                       {!occupant && (
@@ -397,7 +372,7 @@ export function BattleGrid({
           <span className="text-orange-400 font-bold">✹</span> Treffer (Runde)
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="text-rose-400 font-bold">☠</span> Versenkt
+          <span className="text-rose-400 font-bold">⚑</span> Ausgeschieden
         </span>
         {state.zone.enabled && (
           <span className="inline-flex items-center gap-1.5">
