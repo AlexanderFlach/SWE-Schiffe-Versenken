@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { TurnOwner, TurnProgress } from './TurnPhase';
 import { coord, footprint, key, shipCells } from '../geometry';
-import type { GameStateResponse, ItemType, Orientation, Point, ShipAbility, TurnAction, TurnDto } from '../types/game';
+import type { GameStateResponse, ItemType, Orientation, PlayerPublicDto, Point, ShipAbility, TurnAction, TurnDto } from '../types/game';
 
 export interface Draft {
   tool?: ItemType | ShipAbility;
@@ -11,6 +12,7 @@ export interface Draft {
 interface Props {
   state: GameStateResponse;
   turn: TurnDto;
+  player: PlayerPublicDto;
   mine: boolean;
   busy: boolean;
   draft: Draft;
@@ -18,7 +20,6 @@ interface Props {
   play: (action: TurnAction) => void;
 }
 
-const steps = { MOVEMENT: 'Bewegen', ABILITY_OR_ITEM: 'Extras', SHOOTING: 'Feld wählen' };
 const items = { SONAR_PING: 'Sonar', SHIELD: 'Schutzboje', SALVO: 'Salve' };
 const abilities = { EXTRA_SHOT: 'Doppelwahl', FULL_REPAIR: 'Auffüllen', EXTENDED_MOVE: 'Späherfahrt' };
 const hints = {
@@ -40,7 +41,7 @@ export function Countdown({ deadline }: { deadline: number }) {
   return <span role="timer" className={seconds <= 10 ? 'clock urgent' : 'clock'}>{seconds} s</span>;
 }
 
-export function TurnPanel({ state, turn, mine, busy, draft, update, play }: Props) {
+export function TurnPanel({ state, turn, player, mine, busy, draft, update, play }: Props) {
   const { step, shotsLeft, salvo } = turn;
   const { tool, target, orientation } = draft;
   const equipment = state.equipment!;
@@ -55,14 +56,10 @@ export function TurnPanel({ state, turn, mine, busy, draft, update, play }: Prop
 
   return (
     <section className="turn-panel">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h2 className="font-bold text-base">{mine ? 'Dein Zug' : 'Am Zug: ' + state.currentTurnPlayerName}</h2>
-        <ol className="step-list">
-          {Object.entries(steps).map(([id, label], i) => (
-            <li key={id} aria-current={id === step ? 'step' : undefined}>{i + 1} {label}</li>
-          ))}
-        </ol>
-      </div>
+      <h2 className="flex items-center gap-2 font-bold text-base">
+        <TurnOwner player={player} mine={mine} />
+      </h2>
+      <TurnProgress step={step} />
       {mine && (
         <fieldset disabled={busy} className="space-y-2">
           {step === 'MOVEMENT' && <p>Wähle ein Boot und einen Pfeil für ein Feld Bewegung.</p>}

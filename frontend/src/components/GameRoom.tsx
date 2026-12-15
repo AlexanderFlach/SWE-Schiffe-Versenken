@@ -4,6 +4,7 @@ import { gameApi } from '../api/gameApi';
 import type { Direction, GameStateResponse, Orientation, ShipDto, TurnAction } from '../types/game';
 import { mockMode } from '../api/mode';
 import { Countdown, TurnPanel, type Draft } from './TurnPanel';
+import { TurnPopup } from './TurnPhase';
 import { BattleGrid } from './BattleGrid';
 import { RoomSettings } from './RoomSettings';
 
@@ -48,6 +49,10 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
     return null;
   }
   const effectiveMode = boardMode();
+  const activePlayer = inTurn ? state.players.find((p) => p.id === state.currentTurnPlayerId) : undefined;
+  // The original server only exposes the local player's move / field selection controls.
+  const turnStep = state.turn?.step ?? (effectiveMode === 'MOVE' ? 'MOVEMENT'
+    : effectiveMode === 'SHOOT' ? 'SHOOTING' : undefined);
 
   const effectiveSelectedShipId =
     selectedShipId && state.myShips.some((s) => s.id === selectedShipId)
@@ -160,6 +165,15 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-3 md:p-4">
+      <div role="status" aria-atomic="true">
+        {/* A new round, player or phase replays the popup. Polls and extra selections do not. */}
+        {activePlayer && !state.hasShotThisTurn && (
+          <TurnPopup
+            key={`${state.roundNumber}-${activePlayer.id}-${turnStep}`}
+            player={activePlayer} mine={isMyTurn} step={turnStep} round={state.roundNumber}
+          />
+        )}
+      </div>
       <div className="max-w-7xl mx-auto space-y-4">
         {/* Top Bar */}
         <header className="game-header bg-slate-900/90 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -376,8 +390,8 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                 </div>
               )}
 
-              {state.turn && state.equipment && (
-                <TurnPanel state={state} turn={state.turn} mine={isMyTurn} busy={busy}
+              {state.turn && state.equipment && activePlayer && (
+                <TurnPanel state={state} turn={state.turn} player={activePlayer} mine={isMyTurn} busy={busy}
                   draft={draft} update={updateDraft} play={play} />
               )}
               {state.phase === 'ROUND_END_EVENTS' && (
