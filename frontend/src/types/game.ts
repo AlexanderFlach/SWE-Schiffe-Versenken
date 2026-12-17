@@ -38,6 +38,9 @@ export interface PlayerPublicDto {
 }
 
 export interface CellMarkerDto {
+  // Mock metadata distinguishes repeat selections and groups all cells of a salvo.
+  shotId?: number;
+  balloonPopped?: boolean;
   x: number;
   y: number;
   round: number;

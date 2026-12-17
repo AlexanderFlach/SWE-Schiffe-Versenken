@@ -1,3 +1,5 @@
+import { useDarts } from '../useDarts';
+import { DartLayer } from './DartLayer';
 import { BoatSegment } from './Boat';
 import type { Draft } from './TurnPanel';
 import { footprint, inside, key as pointKey, shipCells as getShipCells } from '../geometry';
@@ -53,6 +55,7 @@ export function BattleGrid({
   const [zoom, setZoom] = useState(false);
   const [hoverCell, setHoverCell] = useState<{ x: number; y: number } | null>(null);
   const gridSize = state.gridSize;
+  const darts = useDarts(state, myPlayerId, selectedShipId);
 
   const playerById = useMemo(() => {
     const map = new Map<string, PlayerPublicDto>();
@@ -240,7 +243,9 @@ export function BattleGrid({
                 {Array.from({ length: gridSize }, (__, x) => {
                   const key = coordKey(x, y);
                   const occupant = shipCellMap.get(key);
-                  const marker = markerMap.get(key);
+                  const impact = darts.incoming.get(key);
+                  const marker = impact ? undefined : markerMap.get(key);
+                  const retired = occupant?.ship.sunk && !darts.retiring.has(occupant.ship.id);
                   const moveDir = moveTargets.get(key);
                   const isStorm = state.zone.enabled && !inside({ x, y }, bounds);
                   const isNextStormRing = !isStorm && state.zone.enabled && state.zone.shrinksAfterRound &&
@@ -260,6 +265,8 @@ export function BattleGrid({
                   const label = [
                     colLetters[x] + (y + 1),
                     occupant && occupant.ship.name + (occupant.damaged ? ' · Ballon fehlt' : ' · Ballon'),
+                    occupant && occupant.segmentIndex === Math.floor(occupant.ship.length / 2)
+                      && (occupant.ship.sunk ? 'Affe sitzt' : 'Affe an Bord'),
                     contacts.has(key) && 'Kontakt', shields.has(key) && 'Geschützt',
                     marker && 'Runde ' + marker.round + ' · ' + marker.outcome,
                   ].filter(Boolean).join(' · ');
@@ -282,11 +289,13 @@ export function BattleGrid({
                       className={`water-cell ${cellBg}`}
                     >
                       {occupant && (
-                        <span key={bounce?.id} className={`boat-wrap ${occupant.ship.sunk ? 'out' : ''}`}
+                        <span key={bounce?.id} className={`boat-wrap ${retired ? 'out' : ''}`}
                           data-bounce={bounce?.direction}>
                           <BoatSegment index={occupant.segmentIndex} length={occupant.ship.length}
-                            orientation={occupant.ship.orientation} popped={occupant.damaged}
-                            color={occupant.owner?.color ?? '#22d3ee'} />
+                            orientation={occupant.ship.orientation}
+                            popped={occupant.damaged && impact?.shipId !== occupant.ship.id}
+                            retired={retired} throwing={darts.throwing.has(occupant.ship.id)}
+                            color={occupant.owner?.color ?? 'var(--state-ship)'} />
                         </span>
                       )}
                       {contacts.has(key) && <span className="contact">◆</span>}
@@ -309,8 +318,10 @@ export function BattleGrid({
                 })}
               </div>
             ))}
+            {darts.volleys.map((volley) => (
+              <DartLayer key={volley.id} volley={volley} gridSize={gridSize} setVolleys={darts.setVolleys} />
+            ))}
           </div>
-
         </div>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300 pt-3">

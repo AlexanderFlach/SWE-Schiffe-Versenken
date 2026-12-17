@@ -2,7 +2,17 @@
 
 :root {
   --ink: #092644;
-  --sea: #1ca9c6;
+  --sea: #36c9d0;
+  --bg-screen-water-dark: #28aeb5;
+  --border-pixel-navy: #103454;
+  --bg-panel-cream: #fff8e7;
+  --state-ship: #ff8c42;
+  --state-ship-retired: #8fa6b8;
+  --state-balloon-popped: #ff5e7e;
+  --accent-yellow: #ffd447;
+  --accent-mint: #39e2cb;
+  --monkey-fur: #9c5129;
+  --monkey-face: #ffcd8a;
   --mint: #55f2d4;
   --sun: #ffd35a;
   --cream: #fff7db;
@@ -147,7 +157,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px s
   aspect-ratio: 1;
   width: 100%;
   position: relative;
-  box-shadow: inset 1px 1px #005d873d;
+  box-shadow: inset 1px 1px var(--bg-screen-water-dark);
   font-weight: 900;
   font-size: clamp(9px, 2.5cqi, 18px);
   line-height: 1;
@@ -166,7 +176,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px s
 .water-cell.bad-placement { background: #fc5b78; }
 .water-cell.target-anchor { outline: 3px solid var(--ink); outline-offset: -3px; }
 .boat-wrap { position: absolute; inset: 0; pointer-events: none; }
-.boat-wrap.out { filter: grayscale(1); opacity: .72; }
+.boat-segment, .dart-layer { image-rendering: pixelated; }
 .boat-wrap .boat-segment { animation: float 3s ease-in-out infinite; }
 .boat-wrap[data-bounce] { animation: bounce .52s ease-out; z-index: 4; }
 .boat-wrap[data-bounce=UP] { --dy: -45%; }
@@ -178,16 +188,51 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px s
 .mark.HIT, .mark.ALREADY_HIT, .mark.SUNK { color: var(--sun); background: var(--ink); padding: 5%; border-radius: 20%; }
 .mark.BLOCKED { background: #483eae; padding: 5%; }
 .mark.corner { top: 0; right: 0; font-size: .7em; }
-.mark.HIT::after, .mark.SUNK::after {
-  content: '';
-  position: absolute;
-  inset: 40%;
-  background: var(--sun);
-  box-shadow: 9px 3px #ff5b83, -8px -4px #fff, 0 10px #91ffb5, 3px -9px #fffba0, -7px 8px #f4a8f9;
-  opacity: 0;
-  animation: pop .55s ease-out;
+.monkey.throwing { transform-origin: 8px 16px; animation: hop .52s ease-out; }
+@keyframes hop { 25% { transform: scale(1, .9); } 50% { transform: translateY(-2px) scale(1.07); } }
+.monkey.throwing .throw-arm {
+  transform-origin: 11px 11px;
+  animation: toss .48s ease-out;
 }
-@keyframes pop { from { opacity: 1; transform: scale(.2); } to { opacity: 0; transform: scale(2.2); } }
+.monkey.throwing .monkey-head { animation: nod .48s ease-out; }
+.monkey.sitting .monkey-head { animation: sit .3s steps(2); }
+@keyframes toss {
+  30% { transform: rotate(45deg); }
+  46%, 60% { transform: rotate(-70deg); }
+}
+@keyframes nod { 30% { transform: translateY(2px); } 52% { transform: translateY(-2px); } }
+@keyframes sit { from { transform: translateY(0); } to { transform: translateY(2px); } }
+.dart-layer {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  left: 22px;
+  width: calc(100% - 22px);
+  height: 100%;
+  z-index: 4;
+  overflow: hidden;
+}
+.held-dart { animation: windup var(--windup) ease-in forwards; }
+@keyframes windup {
+  0% { transform: rotate(100deg) scale(.5); }
+  65% { transform: rotate(130deg) scale(.9); }
+  99% { transform: translateY(-2px) rotate(80deg); opacity: 1; }
+  100% { opacity: 0; }
+}
+.dart { animation: release var(--windup) steps(1) backwards; }
+@keyframes release { from { opacity: 0; } to { opacity: 1; } }
+.confetti rect { animation: scatter var(--celebration) ease-out both; }
+@keyframes scatter {
+  0% { transform: scale(.5); }
+  45% { transform: translate(calc(var(--dx) * .8), calc(var(--dy) * .8 - 6px)) rotate(90deg); }
+  60% { opacity: 1; }
+  100% { transform: translate(var(--dx), calc(var(--dy) + 10px)) rotate(var(--spin)); opacity: 0; }
+}
+.splash { animation: ripple .62s ease-out both; }
+@keyframes ripple {
+  from { transform: scale(.25); opacity: 1; }
+  to { transform: scale(1.7); opacity: 0; }
+}
 @keyframes float { 50% { transform: translateY(-4%); } }
 @keyframes waves { to { background-position: 136px 0; } }
 @keyframes bounce { 40% { transform: translate(var(--dx,0), var(--dy,0)); } }
@@ -198,6 +243,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px s
   .turn-popup { inset-inline: 0; margin-inline: auto; gap: .5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .dart-layer { display: none; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 

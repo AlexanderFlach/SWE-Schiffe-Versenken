@@ -209,11 +209,13 @@ export class Room {
     const cells = this.turn!.salvo
       ? footprint('SALVO', target, this.settings.gridSize, 'HORIZONTAL')
       : [{ x: target.x, y: target.y }];
+    const shotId = ++this.sequence;
     const results: string[] = [];
     for (const c of cells) {
       let outcome: ShotOutcome = 'MISS';
       let owner: string | null = null;
       let result = 'Wasser';
+      let balloonPopped = false;
       const shield = this.players.flatMap((p) => p.shields)
         .find((s) => s.remaining && s.cells.some((point) => key(point) === key(c)));
       if (shield) {
@@ -226,7 +228,8 @@ export class Room {
           if (!boat) continue;
           owner = player.name;
           const index = shipCells(boat).findIndex((point) => key(point) === key(c));
-          result = boat.damaged[index] ? 'Ballon schon geplatzt' : 'Ballon geplatzt';
+          balloonPopped = !boat.damaged[index];
+          result = balloonPopped ? 'Ballon geplatzt' : 'Ballon schon geplatzt';
           boat.damaged[index] = true;
           boat.sunk = boat.damaged.every(Boolean);
           outcome = boat.sunk ? 'SUNK' : 'HIT';
@@ -235,7 +238,10 @@ export class Room {
           break;
         }
       }
-      this.markers.set(key(c), { x: c.x, y: c.y, outcome, round: this.round, shooterName: actor.name, targetName: owner });
+      this.markers.set(key(c), {
+        x: c.x, y: c.y, outcome, round: this.round, shooterName: actor.name, targetName: owner,
+        shotId, balloonPopped,
+      });
       const message = coord(c) + ' · ' + result + (owner ? ' (' + owner + ')' : '');
       this.turnSummary.push(message);
       if (outcome !== 'MISS' || cells.length === 1) results.push(message);

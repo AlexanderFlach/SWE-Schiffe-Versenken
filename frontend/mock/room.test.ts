@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { newVolleys } from '../src/throws.ts';
 import { footprint, key, shipCells } from '../src/geometry.ts';
 import type { TurnAction } from '../src/types/game.ts';
 import { inMap, occupied } from './fleet.ts';
@@ -203,4 +204,63 @@ test('round events preview the next storm and shrink by one only after two round
   assert.equal(room.round, 3);
   assert.deepEqual(room.bounds, preview);
   assert.equal(room.nextBounds, undefined);
+});
+
+test('a throw starts on the selected deck only for its owner and reveals no hidden ship', () => {
+  const { room, a, b, skip, shoot } = game();
+  b.ships[1].orientation = 'VERTICAL';
+  skip(); skip();
+  const before = room.state(a.id);
+  const otherBefore = room.state(b.id);
+  shoot(8, 6);
+  const after = room.state(a.id);
+  const [outgoing] = newVolleys(before, after, a.id, a.ships[2].id);
+  assert.equal(outgoing.launcherId, a.ships[2].id);
+  assert.equal(outgoing.targets[0].shipId, undefined);
+  assert.deepEqual(outgoing.targets[0].end, { x: 8 * 16 + 8, y: 6 * 16 + 8 });
+  const [incoming] = newVolleys(otherBefore, room.state(b.id), b.id, null);
+  assert.equal(incoming.launcherId, undefined);
+  assert.ok(incoming.from.y < 0);
+  assert.equal(incoming.targets[0].shipId, b.ships[1].id);
+  assert.deepEqual(incoming.targets[0].end, { x: 8 * 16 + 12, y: 6 * 16 + 4 });
+  assert.deepEqual(newVolleys(after, room.state(a.id), a.id, null), []);
+});
+
+test('two choices on the same balloon animate two darts and only one pop', () => {
+  const { room, a, act, skip, shoot } = game();
+  skip();
+  act({ kind: 'ABILITY', ability: 'EXTRA_SHOT' });
+  const start = room.state(a.id);
+  shoot(8, 1);
+  const first = room.state(a.id);
+  shoot(8, 1);
+  const second = room.state(a.id);
+  const [one] = newVolleys(start, first, a.id, null);
+  const [two] = newVolleys(first, second, a.id, null);
+  assert.notEqual(one.id, two.id);
+  assert.equal(one.targets[0].pop, true);
+  assert.equal(two.targets[0].pop, false);
+});
+
+test('a salvo is a single volley and only new balloons get confetti', () => {
+  const { room, a, act, skip, shoot } = game();
+  skip();
+  act({ kind: 'ITEM', item: 'SALVO' });
+  const before = room.state(a.id);
+  shoot(9, 1);
+  const volleys = newVolleys(before, room.state(a.id), a.id, null);
+  assert.equal(volleys.length, 1);
+  assert.equal(volleys[0].targets.length, 9);
+  assert.equal(volleys[0].targets.filter((t) => t.pop).length, 3);
+});
+
+test('original Spring markers only animate when newly observed', () => {
+  const { room, a, b } = game();
+  const before = room.state(a.id);
+  const after = room.state(a.id);
+  after.markers = [{ x: 9, y: 9, outcome: 'SUNK', round: 1, shooterName: a.name, targetName: b.name }];
+  assert.equal(newVolleys(before, after, a.id, null)[0].targets[0].pop, true);
+  assert.deepEqual(newVolleys(after, structuredClone(after), a.id, null), []);
+  const repeat = { ...after, markers: [{ ...after.markers[0], round: 2, outcome: 'ALREADY_HIT' as const }] };
+  assert.equal(newVolleys(after, repeat, a.id, null)[0].targets[0].pop, false);
 });
