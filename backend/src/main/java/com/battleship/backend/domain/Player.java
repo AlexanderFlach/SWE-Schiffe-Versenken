@@ -14,6 +14,8 @@ public class Player {
     private int shotsFired;
     private int shotsHit;
     private final List<Ship> ships = new ArrayList<>();
+    private long nextPlacementNoticeId = 1;
+    private PlacementNotice placementNotice;
 
     public Player(String id, String name, String color) {
         this.id = id;
@@ -77,6 +79,18 @@ public class Player {
         return ships;
     }
 
+    public PlacementNotice getPlacementNotice() {
+        return placementNotice;
+    }
+
+    public void setPlacementNotice(String message) {
+        this.placementNotice = new PlacementNotice(nextPlacementNoticeId++, message);
+    }
+
+    public void clearPlacementNotice() {
+        this.placementNotice = null;
+    }
+
     public Optional<Ship> findShip(String shipId) {
         return ships.stream().filter(s -> s.getId().equals(shipId)).findFirst();
     }
@@ -120,5 +134,6 @@ public class Player {
         this.shotsFired = 0;
         this.shotsHit = 0;
         this.ships.clear();
+        this.placementNotice = null;
     }
 }
