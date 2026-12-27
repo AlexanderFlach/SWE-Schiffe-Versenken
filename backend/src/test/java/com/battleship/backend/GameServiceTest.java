@@ -3,6 +3,7 @@ package com.battleship.backend;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,6 +24,11 @@ import com.battleship.backend.dto.ShootRequest;
 import com.battleship.backend.dto.ShootResponse;
 import com.battleship.backend.exception.GameException;
 import com.battleship.backend.service.GameService;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -93,7 +99,7 @@ class GameServiceTest {
         for (ShipDto s : p2Ships) {
             bobCells.addAll(cellsOf(s));
         }
-        assertEquals(7, bobCells.size());
+        assertEquals(10, bobCells.size());
 
         // Find an empty water cell for Bob to shoot safely
         Set<Coord> allShipCoords = new HashSet<>(bobCells);
@@ -159,12 +165,12 @@ class GameServiceTest {
         }
 
         // Now set exact test layout in y = 0..5:
-        // P1: ship 0 at (0,0) (storm border), ship 1 at (3,2) len 2, ship 2 at (3,4) len 2
+        // P1: ship 0 (len 5) at (0,0) (storm border), ship 1 (len 3) at (2,2), ship 2 (len 2) at (3,4)
         service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(0).id(), 0, 0, Orientation.HORIZONTAL));
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 3, 2, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 2, 2, Orientation.HORIZONTAL));
         service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(2).id(), 3, 4, Orientation.HORIZONTAL));
 
-        // P2: ship 0 at (5,2) right next to P1 ship 1
+        // P2: ship 0 (len 5) at (5,2) right next to P1 ship 1
         service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(0).id(), 5, 2, Orientation.HORIZONTAL));
         service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(1).id(), 6, 4, Orientation.HORIZONTAL));
         service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(2).id(), 6, 5, Orientation.HORIZONTAL));
@@ -172,7 +178,7 @@ class GameServiceTest {
         service.setReady(code, p1.playerId(), true);
         service.setReady(code, p2.playerId(), true);
 
-        // P1 ship 1 at (3,2)-(4,2) cannot move RIGHT into (5,2) occupied by Bob's ship!
+        // P1 ship 1 at (2,2)-(4,2) cannot move RIGHT into (5,2) occupied by Bob's ship!
         assertThrows(GameException.class,
                 () -> service.moveShip(code, p1.playerId(), new MoveShipRequest(p1Ships.get(1).id(), Direction.RIGHT)));
 
@@ -221,20 +227,19 @@ class GameServiceTest {
         }
 
         // P1:
-        // ship 0 (len 3) at (7,2)-(9,2): right end (9,2) will be hit by P2 before storm shrinks
-        // ship 1 (len 2) at (4,8)-(4,9): bottom end (4,9) enters storm at inset 1
-        // ship 2 (len 2) at (3,3)-(4,3): completely safe
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(0).id(), 7, 2, Orientation.HORIZONTAL));
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 4, 8, Orientation.VERTICAL));
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(2).id(), 3, 3, Orientation.HORIZONTAL));
-
+        // ship 0 (len 5) at (5,2)-(9,2): right end (9,2) will be hit by P2 before storm shrinks
+        // ship 1 (len 3) at (4,7)-(4,9): bottom end (4,9) enters storm at inset 1
+        // ship 2 (len 2) at (2,3)-(3,3): completely safe
         // P2:
-        // ship 0 (len 3) at (7,5)-(9,5): right end (9,5) enters storm at inset 1
-        // ship 1 (len 2) at (7,4)-(8,4): safe at inset 1, will move RIGHT to (8,4)-(9,4) in Round 4
-        // ship 2 (len 2) at (2,6)-(3,6): completely safe
-        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(0).id(), 7, 5, Orientation.HORIZONTAL));
-        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(1).id(), 7, 4, Orientation.HORIZONTAL));
-        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(2).id(), 2, 6, Orientation.HORIZONTAL));
+        // ship 0 (len 5) at (5,5)-(9,5): right end (9,5) enters storm at inset 1
+        // ship 1 (len 3) at (6,4)-(8,4): safe at inset 1, will move RIGHT to (7,4)-(9,4) in Round 4
+        // ship 2 (len 2) at (2,4)-(3,4): completely safe
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(0).id(), 5, 2, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(2).id(), 2, 3, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(0).id(), 5, 5, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(1).id(), 6, 4, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(2).id(), 2, 4, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 4, 7, Orientation.VERTICAL));
 
         service.setReady(code, p1.playerId(), true);
         service.setReady(code, p2.playerId(), true);
@@ -253,20 +258,20 @@ class GameServiceTest {
         GameStateResponse p1Round4 = service.getState(code, p1.playerId());
         GameStateResponse p2Round4 = service.getState(code, p2.playerId());
 
-        // P2 ship 0 at (7,5)-(9,5): only rightmost segment (index 2) took storm damage
+        // P2 ship 0 at (5,5)-(9,5): only rightmost segment (index 4) took storm damage
         ShipDto p2RightBorderShip = findShip(p2Round4.myShips(), p2Ships.get(0).id());
-        assertEquals(List.of(false, false, true), p2RightBorderShip.damaged());
+        assertEquals(List.of(false, false, false, false, true), p2RightBorderShip.damaged());
 
-        // P1 ship 1 at (4,8)-(4,9): only bottom segment (index 1) took storm damage
+        // P1 ship 1 at (4,7)-(4,9): only bottom segment (index 2) took storm damage
         ShipDto p1BottomBorderShip = findShip(p1Round4.myShips(), p1Ships.get(1).id());
-        assertEquals(List.of(false, true), p1BottomBorderShip.damaged());
+        assertEquals(List.of(false, false, true), p1BottomBorderShip.damaged());
 
-        // P1 ship 0 at (7,2)-(9,2): outside segment (9,2) was already damaged -> safe segments stay intact
+        // P1 ship 0 at (5,2)-(9,2): outside segment (9,2) was already damaged -> safe segments stay intact
         ShipDto p1AlreadyDamagedOutside = findShip(p1Round4.myShips(), p1Ships.get(0).id());
-        assertEquals(List.of(false, false, true), p1AlreadyDamagedOutside.damaged());
+        assertEquals(List.of(false, false, false, false, true), p1AlreadyDamagedOutside.damaged());
 
-        // Round 4..5: P2 moves ship 1 RIGHT from (7,4)-(8,4) to (8,4)-(9,4), so at inset=2 (safe [2..7])
-        // both segments are outside (dist 1 and dist 2). Segment index 1 (dist 2) must take damage first.
+        // Round 4..5: P2 moves ship 1 RIGHT from (6,4)-(8,4) to (7,4)-(9,4), so at inset=2 (safe [2..7])
+        // segment 1 is at dist 1 and segment 2 is at dist 2. Segment index 2 (dist 2) must take damage first.
         for (int r = 4; r <= 5; r++) {
             service.shoot(code, p1.playerId(), new ShootRequest(1, r));
             service.endTurn(code, p1.playerId());
@@ -280,7 +285,7 @@ class GameServiceTest {
         GameStateResponse p2Round6 = service.getState(code, p2.playerId());
         assertEquals(2, p2Round6.zone().stormInset());
         ShipDto p2DepthShip = findShip(p2Round6.myShips(), p2Ships.get(1).id());
-        assertEquals(List.of(false, true), p2DepthShip.damaged());
+        assertEquals(List.of(false, false, true), p2DepthShip.damaged());
     }
 
     private ShipDto findShip(List<ShipDto> ships, String shipId) {
@@ -314,7 +319,161 @@ class GameServiceTest {
                 }
             }
         }
-        assertEquals(6 * 7, allCoords.size());
+        assertEquals(6 * 10, allCoords.size());
+    }
+
+    @Test
+    void placementTimerStartsAt60SecondsAndKeepsShipsWhereTheyAreOnExpiry() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-27T12:00:00Z"));
+        GameService service = new GameService(clock);
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, true));
+        assertNull(p1.state().timerDurationSeconds());
+        assertNull(p1.state().timerRemainingMs());
+
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        GameStateResponse placement = service.startPlacement(code, p1.playerId());
+        assertEquals(GamePhase.PLACEMENT, placement.phase());
+        assertEquals(60, placement.timerDurationSeconds());
+        assertEquals(60_000L, placement.timerRemainingMs());
+
+        List<ShipDto> p1ShipsBefore = service.getState(code, p1.playerId()).myShips();
+        List<ShipDto> p2ShipsBefore = service.getState(code, p2.playerId()).myShips();
+
+        // Advance 25 seconds: still in PLACEMENT with 35s left
+        clock.advance(Duration.ofSeconds(25));
+        GameStateResponse midPlacement = service.getState(code, p1.playerId());
+        assertEquals(GamePhase.PLACEMENT, midPlacement.phase());
+        assertEquals(35_000L, midPlacement.timerRemainingMs());
+
+        // Advance remaining 35 seconds: placement ends and ships remain where they are
+        clock.advance(Duration.ofSeconds(35));
+        GameStateResponse afterExpiry = service.getState(code, p1.playerId());
+        assertEquals(GamePhase.IN_PROGRESS, afterExpiry.phase());
+        assertEquals(p1.playerId(), afterExpiry.currentTurnPlayerId());
+        assertEquals(30, afterExpiry.timerDurationSeconds());
+        assertEquals(30_000L, afterExpiry.timerRemainingMs());
+
+        assertEquals(shipPositions(p1ShipsBefore), shipPositions(afterExpiry.myShips()));
+        assertEquals(shipPositions(p2ShipsBefore), shipPositions(service.getState(code, p2.playerId()).myShips()));
+        assertTrue(afterExpiry.players().stream().allMatch(p -> p.ready()));
+    }
+
+    @Test
+    void turnTimerRunsPerPlayerAndEndsTurnWithoutShootingOnExpiry() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-27T12:00:00Z"));
+        GameService service = new GameService(clock);
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, false));
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        service.startPlacement(code, p1.playerId());
+        service.setReady(code, p1.playerId(), true);
+        GameStateResponse started = service.setReady(code, p2.playerId(), true);
+        assertEquals(GamePhase.IN_PROGRESS, started.phase());
+        assertEquals(p1.playerId(), started.currentTurnPlayerId());
+        assertEquals(30, started.timerDurationSeconds());
+        assertEquals(30_000L, started.timerRemainingMs());
+
+        // Alice wastes 12 seconds
+        clock.advance(Duration.ofSeconds(12));
+        assertEquals(18_000L, service.getState(code, p1.playerId()).timerRemainingMs());
+
+        // Alice's 30s timer expires without shooting -> automatically switches to Bob with a fresh 30s timer
+        clock.advance(Duration.ofSeconds(18));
+        GameStateResponse bobTurn = service.getState(code, p2.playerId());
+        assertEquals(p2.playerId(), bobTurn.currentTurnPlayerId());
+        assertFalse(bobTurn.hasShotThisTurn());
+        assertEquals(30, bobTurn.timerDurationSeconds());
+        assertEquals(30_000L, bobTurn.timerRemainingMs());
+
+        // Alice can no longer act
+        assertThrows(GameException.class, () -> service.shoot(code, p1.playerId(), new ShootRequest(0, 0)));
+
+        // Bob's 30s timer also expires -> wraps to round 2 and back to Alice with a fresh 30s timer
+        clock.advance(Duration.ofSeconds(31));
+        GameStateResponse round2Alice = service.getState(code, p1.playerId());
+        assertEquals(2, round2Alice.roundNumber());
+        assertEquals(p1.playerId(), round2Alice.currentTurnPlayerId());
+        assertEquals(30, round2Alice.timerDurationSeconds());
+        assertEquals(30_000L, round2Alice.timerRemainingMs());
+    }
+
+    @Test
+    void manualEndTurnResetsTurnTimerTo30Seconds() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-27T12:00:00Z"));
+        GameService service = new GameService(clock);
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, false));
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        service.startPlacement(code, p1.playerId());
+        service.setReady(code, p1.playerId(), true);
+        service.setReady(code, p2.playerId(), true);
+
+        // Find a safe water cell for Alice
+        Set<Coord> occupied = new HashSet<>();
+        for (ShipDto s : service.getState(code, p1.playerId()).myShips()) {
+            occupied.addAll(cellsOf(s));
+        }
+        Coord safeCell = null;
+        for (int y = 0; y < 12 && safeCell == null; y++) {
+            for (int x = 0; x < 12; x++) {
+                Coord c = new Coord(x, y);
+                if (!occupied.contains(c)) {
+                    safeCell = c;
+                    break;
+                }
+            }
+        }
+        assertNotNull(safeCell);
+
+        clock.advance(Duration.ofSeconds(20));
+        service.shoot(code, p1.playerId(), new ShootRequest(safeCell.x(), safeCell.y()));
+        GameStateResponse nextTurn = service.endTurn(code, p1.playerId());
+        assertEquals(p2.playerId(), nextTurn.currentTurnPlayerId());
+        assertEquals(30, nextTurn.timerDurationSeconds());
+        assertEquals(30_000L, nextTurn.timerRemainingMs());
+    }
+
+    private List<String> shipPositions(List<ShipDto> ships) {
+        return ships.stream()
+                .map(s -> s.id() + "@" + s.x() + "," + s.y() + ":" + s.orientation())
+                .toList();
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant current;
+        private final ZoneId zone;
+
+        private MutableClock(Instant initial) {
+            this(initial, ZoneOffset.UTC);
+        }
+
+        private MutableClock(Instant initial, ZoneId zone) {
+            this.current = initial;
+            this.zone = zone;
+        }
+
+        void advance(Duration duration) {
+            this.current = this.current.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return new MutableClock(current, zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
+        }
     }
 
     private void parkShipInBottomRows(GameService service, String code, String playerId, String shipId) {

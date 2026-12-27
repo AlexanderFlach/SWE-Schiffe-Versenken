@@ -64,7 +64,9 @@ class GameControllerIntegrationTest {
                         .param("playerId", p1Id))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.phase").value("PLACEMENT"))
-                .andExpect(jsonPath("$.myShips.length()").value(3));
+                .andExpect(jsonPath("$.myShips.length()").value(3))
+                .andExpect(jsonPath("$.timerDurationSeconds").value(60))
+                .andExpect(jsonPath("$.timerRemainingMs").isNumber());
 
         // Ready up both players -> IN_PROGRESS
         mockMvc.perform(post("/api/games/{code}/placement/ready", roomCode)
@@ -84,7 +86,9 @@ class GameControllerIntegrationTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.phase").value("IN_PROGRESS"))
-                .andExpect(jsonPath("$.currentTurnPlayerId").value(p1Id));
+                .andExpect(jsonPath("$.currentTurnPlayerId").value(p1Id))
+                .andExpect(jsonPath("$.timerDurationSeconds").value(30))
+                .andExpect(jsonPath("$.timerRemainingMs").isNumber());
 
         // Poll state
         mockMvc.perform(get("/api/games/{code}", roomCode)

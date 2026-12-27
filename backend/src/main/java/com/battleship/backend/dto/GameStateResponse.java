@@ -20,6 +20,8 @@ public record GameStateResponse(
         List<ShipDto> myShips,
         List<ShipDto> revealedShips,
         List<CellMarkerDto> markers,
-        List<CombatLogDto> combatLog
+        List<CombatLogDto> combatLog,
+        Long timerRemainingMs,
+        Integer timerDurationSeconds
 ) {
 }

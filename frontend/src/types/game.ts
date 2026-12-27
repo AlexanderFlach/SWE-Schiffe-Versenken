@@ -2,7 +2,7 @@ export type GamePhase = 'LOBBY' | 'PLACEMENT' | 'IN_PROGRESS' | 'FINISHED';
 export type Orientation = 'HORIZONTAL' | 'VERTICAL';
 export type Direction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT';
 export type ShotOutcome = 'MISS' | 'HIT' | 'ALREADY_HIT' | 'SUNK';
-export type ShipType = 'CRUISER' | 'DESTROYER' | 'SUBMARINE';
+export type ShipType = 'CARRIER' | 'CRUISER' | 'SCOUT';
 
 export interface ShipDto {
   id: string;
@@ -76,6 +76,8 @@ export interface GameStateResponse {
   revealedShips: ShipDto[];
   markers: CellMarkerDto[];
   combatLog: CombatLogDto[];
+  timerRemainingMs: number | null;
+  timerDurationSeconds: number | null;
 }
 
 export interface JoinGameResponse {
