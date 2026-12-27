@@ -1,8 +1,8 @@
-export type GamePhase = 'LOBBY' | 'PLACEMENT' | 'IN_PROGRESS' | 'FINISHED';
+export type GamePhase = 'LOBBY' | 'PLACEMENT' | 'IN_PROGRESS' | 'PLAYER_TURN' | 'ROUND_END_EVENTS' | 'FINISHED';
 export type Orientation = 'HORIZONTAL' | 'VERTICAL';
 export type Direction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT';
-export type ShotOutcome = 'MISS' | 'HIT' | 'ALREADY_HIT' | 'SUNK';
-export type ShipType = 'CRUISER' | 'DESTROYER' | 'SUBMARINE';
+export type ShotOutcome = 'MISS' | 'HIT' | 'ALREADY_HIT' | 'SUNK' | 'BLOCKED';
+export type ShipType = 'CARRIER' | 'CRUISER' | 'SCOUT' | 'DESTROYER' | 'SUBMARINE';
 
 export interface ShipDto {
   id: string;
@@ -25,16 +25,22 @@ export interface PlayerPublicDto {
   host: boolean;
   ready: boolean;
   eliminated: boolean;
+  status?: 'ALIVE' | 'ELIMINATED' | 'DISCONNECTED';
+  rank?: number;
+  bot?: boolean;
   aliveShips: number;
   totalShips: number;
-  totalHp: number;
-  maxHp: number;
-  kills: number;
-  shotsFired: number;
-  shotsHit: number;
+  totalHp?: number;
+  maxHp?: number;
+  kills?: number;
+  shotsFired?: number;
+  shotsHit?: number;
 }
 
 export interface CellMarkerDto {
+  // Mock metadata distinguishes repeat selections and groups all cells of a salvo.
+  shotId?: number;
+  balloonPopped?: boolean;
   x: number;
   y: number;
   round: number;
@@ -56,6 +62,8 @@ export interface ZoneDto {
   shrinksAfterRound: boolean;
   safeMin: number;
   safeMax: number;
+  bounds?: Bounds;
+  nextBounds?: Bounds;
 }
 
 export interface GameStateResponse {
@@ -76,6 +84,12 @@ export interface GameStateResponse {
   revealedShips: ShipDto[];
   markers: CellMarkerDto[];
   combatLog: CombatLogDto[];
+  // Absent on the original Spring Boot server.
+  deadline?: number;
+  turn?: TurnDto;
+  equipment?: EquipmentDto;
+  notice?: string;
+  bounce?: { id: number; shipId: string; direction: Direction };
 }
 
 export interface JoinGameResponse {
@@ -104,3 +118,34 @@ export interface ShootResponse {
   message: string;
   state: GameStateResponse;
 }
+
+export type TurnStep = 'MOVEMENT' | 'ABILITY_OR_ITEM' | 'SHOOTING';
+export type ItemType = 'SONAR_PING' | 'SALVO' | 'SHIELD';
+export type ShipAbility = 'EXTRA_SHOT' | 'FULL_REPAIR' | 'EXTENDED_MOVE';
+export interface Point { x: number; y: number }
+export interface Bounds { left: number; top: number; right: number; bottom: number }
+
+export interface TurnDto {
+  revision: number;
+  step: TurnStep;
+  shotsLeft: number;
+  salvo: boolean;
+}
+
+export interface EquipmentDto {
+  inventory: Record<ItemType, number>;
+  abilities: ShipAbility[];
+  contacts: Point[];
+  scan: Point[];
+  shields: { cells: Point[]; remaining: number }[];
+}
+
+export type TurnAction =
+  | { kind: 'SKIP' }
+  | { kind: 'MOVE'; shipId: string; direction: Direction }
+  | { kind: 'ITEM'; item: 'SONAR_PING' | 'SHIELD'; target: Point; orientation: Orientation }
+  | { kind: 'ITEM'; item: 'SALVO' }
+  | { kind: 'ABILITY'; ability: 'FULL_REPAIR'; shipId: string }
+  | { kind: 'ABILITY'; ability: 'EXTENDED_MOVE'; direction: Direction }
+  | { kind: 'ABILITY'; ability: 'EXTRA_SHOT' }
+  | { kind: 'SHOOT'; target: Point };
