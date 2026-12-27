@@ -437,6 +437,57 @@ class GameServiceTest {
         assertEquals(30_000L, nextTurn.timerRemainingMs());
     }
 
+    @Test
+    void placementCollisionNotifiesAffectedOtherPlayerOnly() {
+        GameService service = new GameService();
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, false));
+        String code = p1.roomCode();
+        JoinGameResponse p2 = service.joinGame(code, new JoinGameRequest("Bob"));
+        JoinGameResponse p3 = service.joinGame(code, new JoinGameRequest("Charlie"));
+
+        service.startPlacement(code, p1.playerId());
+
+        assertNull(service.getState(code, p1.playerId()).placementNotice());
+        assertNull(service.getState(code, p2.playerId()).placementNotice());
+        assertNull(service.getState(code, p3.playerId()).placementNotice());
+
+        ShipDto aliceShip = service.getState(code, p1.playerId()).myShips().get(0);
+        List<ShipDto> bobShips = service.getState(code, p2.playerId()).myShips();
+        ShipDto bobScout = bobShips.get(2);
+        ShipDto bobOther = bobShips.get(0);
+
+        // Bob tries to place his ship onto Alice's ship -> rejected and ONLY Alice is notified
+        GameException ex = assertThrows(GameException.class, () -> service.placeShip(
+                code, p2.playerId(), new PlaceShipRequest(bobScout.id(), aliceShip.x(), aliceShip.y(), aliceShip.orientation())));
+        assertEquals("Dieses Feld ist bereits durch ein anderes Schiff belegt.", ex.getMessage());
+
+        GameStateResponse aliceState = service.getState(code, p1.playerId());
+        assertNotNull(aliceState.placementNotice());
+        assertEquals(1L, aliceState.placementNotice().id());
+        assertEquals(
+                "Ein anderer Spieler hat versucht, ein Schiff auf einem deiner Schiffe zu platzieren.",
+                aliceState.placementNotice().message());
+        assertNull(service.getState(code, p2.playerId()).placementNotice());
+        assertNull(service.getState(code, p3.playerId()).placementNotice());
+
+        // Bob tries to overlap his OWN ship -> rejected, Alice is NOT notified again
+        assertThrows(GameException.class, () -> service.placeShip(
+                code, p2.playerId(), new PlaceShipRequest(bobScout.id(), bobOther.x(), bobOther.y(), bobOther.orientation())));
+        assertEquals(1L, service.getState(code, p1.playerId()).placementNotice().id());
+        assertNull(service.getState(code, p2.playerId()).placementNotice());
+
+        // Bob tries to place onto Alice's ship a second time -> Alice's notice id increments
+        assertThrows(GameException.class, () -> service.placeShip(
+                code, p2.playerId(), new PlaceShipRequest(bobScout.id(), aliceShip.x(), aliceShip.y(), aliceShip.orientation())));
+        assertEquals(2L, service.getState(code, p1.playerId()).placementNotice().id());
+
+        // Starting the battle clears placement notices
+        service.setReady(code, p1.playerId(), true);
+        service.setReady(code, p2.playerId(), true);
+        service.setReady(code, p3.playerId(), true);
+        assertNull(service.getState(code, p1.playerId()).placementNotice());
+    }
+
     private List<String> shipPositions(List<ShipDto> ships) {
         return ships.stream()
                 .map(s -> s.id() + "@" + s.x() + "," + s.y() + ":" + s.orientation())

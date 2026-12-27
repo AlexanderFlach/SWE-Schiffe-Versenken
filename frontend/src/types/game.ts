@@ -58,6 +58,11 @@ export interface ZoneDto {
   safeMax: number;
 }
 
+export interface PlacementNoticeDto {
+  id: number;
+  message: string;
+}
+
 export interface GameStateResponse {
   roomCode: string;
   phase: GamePhase;
@@ -78,6 +83,7 @@ export interface GameStateResponse {
   combatLog: CombatLogDto[];
   timerRemainingMs: number | null;
   timerDurationSeconds: number | null;
+  placementNotice: PlacementNoticeDto | null;
 }
 
 export interface JoinGameResponse {

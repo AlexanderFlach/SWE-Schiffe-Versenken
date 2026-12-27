@@ -20,6 +20,7 @@ import com.battleship.backend.dto.JoinGameRequest;
 import com.battleship.backend.dto.JoinGameResponse;
 import com.battleship.backend.dto.MoveShipRequest;
 import com.battleship.backend.dto.PlaceShipRequest;
+import com.battleship.backend.dto.PlacementNoticeDto;
 import com.battleship.backend.dto.PlayerPublicDto;
 import com.battleship.backend.dto.RotateShipRequest;
 import com.battleship.backend.dto.ShipDto;
@@ -35,6 +36,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -234,7 +236,7 @@ public class GameService {
 
             List<Coord> targetCells = Ship.computeCells(
                     request.x(), request.y(), request.orientation(), ship.getType().length());
-            validatePlacementCells(session, targetCells, ship.getId());
+            validatePlacementCells(session, player, targetCells, ship.getId());
 
             ship.setPosition(request.x(), request.y(), request.orientation());
             player.setReady(false);
@@ -452,6 +454,7 @@ public class GameService {
         session.setStormInset(0);
         for (Player p : session.getPlayers()) {
             p.resetTurnFlags();
+            p.clearPlacementNotice();
         }
         Player first = session.getCurrentPlayer();
         startTimer(session, GameSession.TURN_DURATION_SECONDS);
@@ -620,18 +623,41 @@ public class GameService {
         throw new GameException(HttpStatus.INTERNAL_SERVER_ERROR, "Kein Platz für weitere Schiffe auf dem Spielfeld.");
     }
 
-    private void validatePlacementCells(GameSession session, List<Coord> cells, String ignoreShipId) {
+    private void validatePlacementCells(
+            GameSession session, Player placingPlayer, List<Coord> cells, String ignoreShipId) {
         int gridSize = session.getGridSize();
         for (Coord c : cells) {
             if (c.x() < 0 || c.y() < 0 || c.x() >= gridSize || c.y() >= gridSize) {
                 throw new GameException(HttpStatus.BAD_REQUEST, "Schiff liegt außerhalb des Spielfelds.");
             }
         }
-        Set<Coord> occupied = collectOccupiedCells(session, ignoreShipId, null);
-        for (Coord c : cells) {
-            if (occupied.contains(c)) {
-                throw new GameException(HttpStatus.CONFLICT, "Dieses Feld ist bereits durch ein anderes Schiff belegt.");
+        boolean occupied = false;
+        Set<Player> affectedOthers = new LinkedHashSet<>();
+        for (Player other : session.getPlayers()) {
+            for (Ship otherShip : other.getShips()) {
+                if (otherShip.isSunk() || otherShip.getId().equals(ignoreShipId)) {
+                    continue;
+                }
+                for (Coord c : cells) {
+                    if (otherShip.occupies(c.x(), c.y())) {
+                        occupied = true;
+                        if (!other.getId().equals(placingPlayer.getId())) {
+                            affectedOthers.add(other);
+                        }
+                        break;
+                    }
+                }
             }
+        }
+        if (occupied) {
+            if (!affectedOthers.isEmpty()) {
+                for (Player other : affectedOthers) {
+                    other.setPlacementNotice(
+                            "Ein anderer Spieler hat versucht, ein Schiff auf einem deiner Schiffe zu platzieren.");
+                }
+                session.touch();
+            }
+            throw new GameException(HttpStatus.CONFLICT, "Dieses Feld ist bereits durch ein anderes Schiff belegt.");
         }
     }
 
@@ -810,6 +836,11 @@ public class GameService {
             timerDurationSeconds = session.getTimerDurationSeconds();
         }
 
+        PlacementNoticeDto placementNotice = viewerId == null ? null : session.findPlayer(viewerId)
+                .map(Player::getPlacementNotice)
+                .map(n -> new PlacementNoticeDto(n.id(), n.message()))
+                .orElse(null);
+
         return new GameStateResponse(
                 session.getRoomCode(),
                 session.getPhase(),
@@ -829,7 +860,8 @@ public class GameService {
                 markers,
                 logs,
                 timerRemainingMs,
-                timerDurationSeconds
+                timerDurationSeconds,
+                placementNotice
         );
     }
 

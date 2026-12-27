@@ -66,7 +66,8 @@ class GameControllerIntegrationTest {
                 .andExpect(jsonPath("$.phase").value("PLACEMENT"))
                 .andExpect(jsonPath("$.myShips.length()").value(3))
                 .andExpect(jsonPath("$.timerDurationSeconds").value(60))
-                .andExpect(jsonPath("$.timerRemainingMs").isNumber());
+                .andExpect(jsonPath("$.timerRemainingMs").isNumber())
+                .andExpect(jsonPath("$.placementNotice").doesNotExist());
 
         // Ready up both players -> IN_PROGRESS
         mockMvc.perform(post("/api/games/{code}/placement/ready", roomCode)

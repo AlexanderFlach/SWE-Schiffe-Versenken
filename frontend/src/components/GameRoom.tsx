@@ -34,6 +34,9 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const expiryPolledDeadlineRef = useRef<number | null>(null);
+  const lastSeenPlacementNoticeIdRef = useRef<number | null>(
+    initialState.placementNotice?.id ?? null,
+  );
   const [selectedShipId, setSelectedShipId] = useState<string | null>(null);
   const [placementOrientation, setPlacementOrientation] = useState<Orientation>('HORIZONTAL');
   const [mode, setMode] = useState<'MOVE' | 'SHOOT'>('MOVE');
@@ -72,6 +75,12 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
       });
     } else {
       setTimerAnchor(null);
+    }
+    if (next.placementNotice === null) {
+      lastSeenPlacementNoticeIdRef.current = null;
+    } else if (next.placementNotice.id !== lastSeenPlacementNoticeIdRef.current) {
+      lastSeenPlacementNoticeIdRef.current = next.placementNotice.id;
+      setBanner({ text: next.placementNotice.message, tone: 'error' });
     }
   }, []);
 

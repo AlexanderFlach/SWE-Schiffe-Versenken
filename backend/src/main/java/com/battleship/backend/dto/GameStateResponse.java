@@ -22,6 +22,7 @@ public record GameStateResponse(
         List<CellMarkerDto> markers,
         List<CombatLogDto> combatLog,
         Long timerRemainingMs,
-        Integer timerDurationSeconds
+        Integer timerDurationSeconds,
+        PlacementNoticeDto placementNotice
 ) {
 }
