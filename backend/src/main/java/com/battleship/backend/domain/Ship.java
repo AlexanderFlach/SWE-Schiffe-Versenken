@@ -2,6 +2,7 @@ package com.battleship.backend.domain;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.ToIntFunction;
 
 public class Ship {
     private final String id;
@@ -64,14 +65,29 @@ public class Ship {
         return true;
     }
 
-    public boolean damageFirstIntact() {
-        for (int i = 0; i < damaged.length; i++) {
-            if (!damaged[i]) {
-                damaged[i] = true;
-                return true;
+    /**
+     * Damages the intact segment furthest outside the safe zone (strictly positive distance).
+     * Returns false if no intact segment lies outside the safe zone.
+     */
+    public boolean damageFurthestOutsideSegment(ToIntFunction<Coord> outsideDistance) {
+        List<Coord> current = cells();
+        int targetIndex = -1;
+        int maxDistance = 0;
+        for (int i = 0; i < current.size(); i++) {
+            if (damaged[i]) {
+                continue;
+            }
+            int distance = outsideDistance.applyAsInt(current.get(i));
+            if (distance > maxDistance) {
+                maxDistance = distance;
+                targetIndex = i;
             }
         }
-        return false;
+        if (targetIndex == -1) {
+            return false;
+        }
+        damaged[targetIndex] = true;
+        return true;
     }
 
     public boolean isSunk() {

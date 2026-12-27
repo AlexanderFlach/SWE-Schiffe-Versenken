@@ -71,8 +71,16 @@ public class GameSession {
                 && (roundNumber % 2 == 1);
     }
 
+    public int distanceOutsideSafeZone(int x, int y, int inset) {
+        int safeMin = inset;
+        int safeMax = gridSize - 1 - inset;
+        int dx = Math.max(0, Math.max(safeMin - x, x - safeMax));
+        int dy = Math.max(0, Math.max(safeMin - y, y - safeMax));
+        return dx + dy;
+    }
+
     public boolean isOutsideSafeZone(int x, int y, int inset) {
-        return x < inset || y < inset || x >= gridSize - inset || y >= gridSize - inset;
+        return distanceOutsideSafeZone(x, y, inset) > 0;
     }
 
     public String getRoomCode() {
