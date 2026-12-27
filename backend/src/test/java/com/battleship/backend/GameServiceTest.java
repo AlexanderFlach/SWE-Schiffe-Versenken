@@ -99,7 +99,7 @@ class GameServiceTest {
         for (ShipDto s : p2Ships) {
             bobCells.addAll(cellsOf(s));
         }
-        assertEquals(7, bobCells.size());
+        assertEquals(10, bobCells.size());
 
         // Find an empty water cell for Bob to shoot safely
         Set<Coord> allShipCoords = new HashSet<>(bobCells);
@@ -165,12 +165,12 @@ class GameServiceTest {
         }
 
         // Now set exact test layout in y = 0..5:
-        // P1: ship 0 at (0,0) (storm border), ship 1 at (3,2) len 2, ship 2 at (3,4) len 2
+        // P1: ship 0 (len 5) at (0,0) (storm border), ship 1 (len 3) at (2,2), ship 2 (len 2) at (3,4)
         service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(0).id(), 0, 0, Orientation.HORIZONTAL));
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 3, 2, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 2, 2, Orientation.HORIZONTAL));
         service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(2).id(), 3, 4, Orientation.HORIZONTAL));
 
-        // P2: ship 0 at (5,2) right next to P1 ship 1
+        // P2: ship 0 (len 5) at (5,2) right next to P1 ship 1
         service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(0).id(), 5, 2, Orientation.HORIZONTAL));
         service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(1).id(), 6, 4, Orientation.HORIZONTAL));
         service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(2).id(), 6, 5, Orientation.HORIZONTAL));
@@ -178,7 +178,7 @@ class GameServiceTest {
         service.setReady(code, p1.playerId(), true);
         service.setReady(code, p2.playerId(), true);
 
-        // P1 ship 1 at (3,2)-(4,2) cannot move RIGHT into (5,2) occupied by Bob's ship!
+        // P1 ship 1 at (2,2)-(4,2) cannot move RIGHT into (5,2) occupied by Bob's ship!
         assertThrows(GameException.class,
                 () -> service.moveShip(code, p1.playerId(), new MoveShipRequest(p1Ships.get(1).id(), Direction.RIGHT)));
 
@@ -227,20 +227,19 @@ class GameServiceTest {
         }
 
         // P1:
-        // ship 0 (len 3) at (7,2)-(9,2): right end (9,2) will be hit by P2 before storm shrinks
-        // ship 1 (len 2) at (4,8)-(4,9): bottom end (4,9) enters storm at inset 1
-        // ship 2 (len 2) at (3,3)-(4,3): completely safe
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(0).id(), 7, 2, Orientation.HORIZONTAL));
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 4, 8, Orientation.VERTICAL));
-        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(2).id(), 3, 3, Orientation.HORIZONTAL));
-
+        // ship 0 (len 5) at (5,2)-(9,2): right end (9,2) will be hit by P2 before storm shrinks
+        // ship 1 (len 3) at (4,7)-(4,9): bottom end (4,9) enters storm at inset 1
+        // ship 2 (len 2) at (2,3)-(3,3): completely safe
         // P2:
-        // ship 0 (len 3) at (7,5)-(9,5): right end (9,5) enters storm at inset 1
-        // ship 1 (len 2) at (7,4)-(8,4): safe at inset 1, will move RIGHT to (8,4)-(9,4) in Round 4
-        // ship 2 (len 2) at (2,6)-(3,6): completely safe
-        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(0).id(), 7, 5, Orientation.HORIZONTAL));
-        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(1).id(), 7, 4, Orientation.HORIZONTAL));
-        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(2).id(), 2, 6, Orientation.HORIZONTAL));
+        // ship 0 (len 5) at (5,5)-(9,5): right end (9,5) enters storm at inset 1
+        // ship 1 (len 3) at (6,4)-(8,4): safe at inset 1, will move RIGHT to (7,4)-(9,4) in Round 4
+        // ship 2 (len 2) at (2,4)-(3,4): completely safe
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(0).id(), 5, 2, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(2).id(), 2, 3, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(0).id(), 5, 5, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(1).id(), 6, 4, Orientation.HORIZONTAL));
+        service.placeShip(code, p2.playerId(), new PlaceShipRequest(p2Ships.get(2).id(), 2, 4, Orientation.HORIZONTAL));
+        service.placeShip(code, p1.playerId(), new PlaceShipRequest(p1Ships.get(1).id(), 4, 7, Orientation.VERTICAL));
 
         service.setReady(code, p1.playerId(), true);
         service.setReady(code, p2.playerId(), true);
@@ -259,20 +258,20 @@ class GameServiceTest {
         GameStateResponse p1Round4 = service.getState(code, p1.playerId());
         GameStateResponse p2Round4 = service.getState(code, p2.playerId());
 
-        // P2 ship 0 at (7,5)-(9,5): only rightmost segment (index 2) took storm damage
+        // P2 ship 0 at (5,5)-(9,5): only rightmost segment (index 4) took storm damage
         ShipDto p2RightBorderShip = findShip(p2Round4.myShips(), p2Ships.get(0).id());
-        assertEquals(List.of(false, false, true), p2RightBorderShip.damaged());
+        assertEquals(List.of(false, false, false, false, true), p2RightBorderShip.damaged());
 
-        // P1 ship 1 at (4,8)-(4,9): only bottom segment (index 1) took storm damage
+        // P1 ship 1 at (4,7)-(4,9): only bottom segment (index 2) took storm damage
         ShipDto p1BottomBorderShip = findShip(p1Round4.myShips(), p1Ships.get(1).id());
-        assertEquals(List.of(false, true), p1BottomBorderShip.damaged());
+        assertEquals(List.of(false, false, true), p1BottomBorderShip.damaged());
 
-        // P1 ship 0 at (7,2)-(9,2): outside segment (9,2) was already damaged -> safe segments stay intact
+        // P1 ship 0 at (5,2)-(9,2): outside segment (9,2) was already damaged -> safe segments stay intact
         ShipDto p1AlreadyDamagedOutside = findShip(p1Round4.myShips(), p1Ships.get(0).id());
-        assertEquals(List.of(false, false, true), p1AlreadyDamagedOutside.damaged());
+        assertEquals(List.of(false, false, false, false, true), p1AlreadyDamagedOutside.damaged());
 
-        // Round 4..5: P2 moves ship 1 RIGHT from (7,4)-(8,4) to (8,4)-(9,4), so at inset=2 (safe [2..7])
-        // both segments are outside (dist 1 and dist 2). Segment index 1 (dist 2) must take damage first.
+        // Round 4..5: P2 moves ship 1 RIGHT from (6,4)-(8,4) to (7,4)-(9,4), so at inset=2 (safe [2..7])
+        // segment 1 is at dist 1 and segment 2 is at dist 2. Segment index 2 (dist 2) must take damage first.
         for (int r = 4; r <= 5; r++) {
             service.shoot(code, p1.playerId(), new ShootRequest(1, r));
             service.endTurn(code, p1.playerId());
@@ -286,7 +285,7 @@ class GameServiceTest {
         GameStateResponse p2Round6 = service.getState(code, p2.playerId());
         assertEquals(2, p2Round6.zone().stormInset());
         ShipDto p2DepthShip = findShip(p2Round6.myShips(), p2Ships.get(1).id());
-        assertEquals(List.of(false, true), p2DepthShip.damaged());
+        assertEquals(List.of(false, false, true), p2DepthShip.damaged());
     }
 
     private ShipDto findShip(List<ShipDto> ships, String shipId) {
@@ -320,7 +319,7 @@ class GameServiceTest {
                 }
             }
         }
-        assertEquals(6 * 7, allCoords.size());
+        assertEquals(6 * 10, allCoords.size());
     }
 
     @Test

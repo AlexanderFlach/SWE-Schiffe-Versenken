@@ -321,7 +321,7 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
 
               <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800">
                 <div className="text-xs text-slate-400">
-                  Jeder Spieler erhält 3 Schiffe (Kreuzer 3, Zerstörer 2, U-Boot 2) auf einem gemeinsamen Grid.
+                  Jeder Spieler erhält 3 Schiffe (Flugzeugträger 5, Kreuzer 3, Aufklärungsboot 2) auf einem gemeinsamen Grid.
                 </div>
                 {isHost ? (
                   <button

@@ -33,7 +33,7 @@ Diese Datei ist die verbindliche Spezifikation für alle Spielmechaniken, Zahlen
   * `y` (Zeile): `0` bis `N - 1` (in der UI als Zahlen `1`, `2`, …).
 
 ### 2.2 Flotte pro Spieler (inkl. Schiffsfähigkeiten & Bewegungsreichweite)
-Jeder Spieler startet mit einer Flotte von **5 Schiffen** (17 Schiffsfelder):
+Jeder Spieler startet mit einer Flotte von **3 Schiffen** (10 Schiffsfelder):
 
 | Schiffstyp (`ShipType`) | Länge | Anzahl | Bewegungsreichweite / Zug | Aktive Schiffsfähigkeit (`ShipAbility`) | Sprite-Referenz (Beispiel) | Passive Fähigkeit |
 | :--- | :---: | :---: | :---: | :--- | :--- | - |

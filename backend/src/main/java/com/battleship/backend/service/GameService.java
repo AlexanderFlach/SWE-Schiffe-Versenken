@@ -58,9 +58,9 @@ public class GameService {
             "#38bdf8"  // Sky
     );
     private static final List<ShipType> FLEET_TEMPLATE = List.of(
+            ShipType.CARRIER,
             ShipType.CRUISER,
-            ShipType.DESTROYER,
-            ShipType.SUBMARINE
+            ShipType.SCOUT
     );
 
     private final Map<String, GameSession> sessions = new ConcurrentHashMap<>();
