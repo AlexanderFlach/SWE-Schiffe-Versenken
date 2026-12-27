@@ -29,6 +29,9 @@ import com.battleship.backend.dto.UpdateSettingsRequest;
 import com.battleship.backend.dto.ZoneDto;
 import com.battleship.backend.exception.GameException;
 import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -37,7 +40,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -60,6 +65,25 @@ public class GameService {
 
     private final Map<String, GameSession> sessions = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
+    private final Clock clock;
+
+    @Autowired
+    public GameService() {
+        this(Clock.systemUTC());
+    }
+
+    public GameService(Clock clock) {
+        this.clock = clock;
+    }
+
+    @Scheduled(fixedRate = 500)
+    public void checkTimeouts() {
+        for (GameSession session : sessions.values()) {
+            synchronized (session) {
+                checkAndApplyTimeout(session);
+            }
+        }
+    }
 
     public List<GameSummaryDto> listGames() {
         return sessions.values().stream()
@@ -129,6 +153,7 @@ public class GameService {
     public GameStateResponse getState(String roomCode, String playerId) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             return toStateResponse(session, playerId);
         }
     }
@@ -172,7 +197,8 @@ public class GameService {
             }
 
             session.setPhase(GamePhase.PLACEMENT);
-            session.addLog("SYSTEM", "Flottenaufstellung gestartet! Positioniert eure 3 Schiffe und klickt auf Bereit.");
+            startTimer(session, GameSession.PLACEMENT_DURATION_SECONDS);
+            session.addLog("SYSTEM", "Flottenaufstellung gestartet! Positioniert eure 3 Schiffe und klickt auf Bereit (60 Sekunden).");
             return toStateResponse(session, playerId);
         }
     }
@@ -180,6 +206,7 @@ public class GameService {
     public GameStateResponse randomizePlacement(String roomCode, String playerId) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             if (session.getPhase() != GamePhase.PLACEMENT) {
                 throw new GameException(HttpStatus.CONFLICT, "Schiffe können nur in der Aufstellungsphase neu verteilt werden.");
             }
@@ -197,6 +224,7 @@ public class GameService {
     public GameStateResponse placeShip(String roomCode, String playerId, PlaceShipRequest request) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             if (session.getPhase() != GamePhase.PLACEMENT) {
                 throw new GameException(HttpStatus.CONFLICT, "Schiffe können nur in der Aufstellungsphase frei platziert werden.");
             }
@@ -218,6 +246,7 @@ public class GameService {
     public GameStateResponse setReady(String roomCode, String playerId, boolean ready) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             if (session.getPhase() != GamePhase.PLACEMENT) {
                 throw new GameException(HttpStatus.CONFLICT, "Bereit-Status nur in der Aufstellungsphase möglich.");
             }
@@ -226,16 +255,7 @@ public class GameService {
 
             boolean allReady = session.getPlayers().stream().allMatch(Player::isReady);
             if (allReady) {
-                session.setPhase(GamePhase.IN_PROGRESS);
-                session.setRoundNumber(1);
-                session.setCurrentTurnIndex(0);
-                session.setHasShotThisTurn(false);
-                session.setStormInset(0);
-                for (Player p : session.getPlayers()) {
-                    p.resetTurnFlags();
-                }
-                Player first = session.getCurrentPlayer();
-                session.addLog("TURN", "Gefecht gestartet! Runde 1 – " + first.getName() + " ist am Zug.");
+                startBattle(session, false);
             } else {
                 session.addLog("SYSTEM", player.getName() + (ready ? " ist gefechtsbereit." : " passt die Flotte noch an."));
             }
@@ -246,6 +266,7 @@ public class GameService {
     public GameStateResponse moveShip(String roomCode, String playerId, MoveShipRequest request) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             Player player = requireActiveTurnPlayer(session, playerId);
             Ship ship = player.findShip(request.shipId())
                     .orElseThrow(() -> new GameException(HttpStatus.NOT_FOUND, "Schiff nicht gefunden."));
@@ -273,6 +294,7 @@ public class GameService {
     public GameStateResponse rotateShip(String roomCode, String playerId, RotateShipRequest request) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             Player player = requireActiveTurnPlayer(session, playerId);
             Ship ship = player.findShip(request.shipId())
                     .orElseThrow(() -> new GameException(HttpStatus.NOT_FOUND, "Schiff nicht gefunden."));
@@ -299,6 +321,7 @@ public class GameService {
     public ShootResponse shoot(String roomCode, String playerId, ShootRequest request) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             Player shooter = requireActiveTurnPlayer(session, playerId);
             if (session.isHasShotThisTurn()) {
                 throw new GameException(HttpStatus.CONFLICT, "Du hast in diesem Zug bereits geschossen.");
@@ -382,59 +405,109 @@ public class GameService {
     public GameStateResponse endTurn(String roomCode, String playerId) {
         GameSession session = getSessionOrThrow(roomCode);
         synchronized (session) {
+            checkAndApplyTimeout(session);
             if (session.getPhase() == GamePhase.FINISHED) {
                 return toStateResponse(session, playerId);
             }
-            Player current = requireActiveTurnPlayer(session, playerId);
+            requireActiveTurnPlayer(session, playerId);
             if (!session.isHasShotThisTurn()) {
                 throw new GameException(HttpStatus.CONFLICT, "Du musst zuerst schießen, bevor du deinen Zug beendest.");
             }
 
-            List<Player> players = session.getPlayers();
-            int size = players.size();
-            int prevIdx = session.getCurrentTurnIndex();
-            int nextIdx = prevIdx;
-            boolean wrappedRound = false;
+            advanceTurn(session, false);
+            return toStateResponse(session, playerId);
+        }
+    }
 
-            for (int step = 1; step <= size; step++) {
-                int candidate = (prevIdx + step) % size;
-                if (candidate <= prevIdx) {
-                    wrappedRound = true;
-                }
-                if (!players.get(candidate).isEliminated()) {
-                    nextIdx = candidate;
-                    break;
-                }
+    private void startTimer(GameSession session, int durationSeconds) {
+        session.setTimerDurationSeconds(durationSeconds);
+        session.setTimerDeadline(clock.instant().plusSeconds(durationSeconds));
+    }
+
+    private void checkAndApplyTimeout(GameSession session) {
+        Instant deadline = session.getTimerDeadline();
+        if (deadline == null || clock.instant().isBefore(deadline)) {
+            return;
+        }
+        if (session.getPhase() == GamePhase.PLACEMENT) {
+            startBattle(session, true);
+        } else if (session.getPhase() == GamePhase.IN_PROGRESS) {
+            advanceTurn(session, true);
+        } else {
+            session.clearTimer();
+        }
+    }
+
+    private void startBattle(GameSession session, boolean fromTimeout) {
+        if (fromTimeout) {
+            for (Player p : session.getPlayers()) {
+                p.setReady(true);
             }
+            session.addLog("SYSTEM", "Zeit abgelaufen! Die Aufstellungsphase ist beendet – die Schiffe bleiben an ihren Positionen.");
+        }
+        session.setPhase(GamePhase.IN_PROGRESS);
+        session.setRoundNumber(1);
+        session.setCurrentTurnIndex(0);
+        session.setHasShotThisTurn(false);
+        session.setStormInset(0);
+        for (Player p : session.getPlayers()) {
+            p.resetTurnFlags();
+        }
+        Player first = session.getCurrentPlayer();
+        startTimer(session, GameSession.TURN_DURATION_SECONDS);
+        session.addLog("TURN", "Gefecht gestartet! Runde 1 – " + first.getName() + " ist am Zug.");
+    }
 
-            if (wrappedRound) {
-                if (session.willStormShrinkAfterThisRound()) {
-                    applyStormShrink(session);
-                    checkVictory(session);
-                    if (session.getPhase() == GamePhase.FINISHED) {
-                        return toStateResponse(session, playerId);
-                    }
-                    // Ensure nextIdx still points to an alive player if storm eliminated someone
-                    if (players.get(nextIdx).isEliminated()) {
-                        for (int i = 0; i < size; i++) {
-                            if (!players.get(i).isEliminated()) {
-                                nextIdx = i;
-                                break;
-                            }
+    private void advanceTurn(GameSession session, boolean fromTimeout) {
+        List<Player> players = session.getPlayers();
+        int size = players.size();
+        int prevIdx = session.getCurrentTurnIndex();
+        Player prevPlayer = session.getCurrentPlayer();
+
+        if (fromTimeout && prevPlayer != null) {
+            session.addLog("TURN", "Zeit abgelaufen! Der Zug von " + prevPlayer.getName() + " wurde beendet.");
+        }
+
+        int nextIdx = prevIdx;
+        boolean wrappedRound = false;
+
+        for (int step = 1; step <= size; step++) {
+            int candidate = (prevIdx + step) % size;
+            if (candidate <= prevIdx) {
+                wrappedRound = true;
+            }
+            if (!players.get(candidate).isEliminated()) {
+                nextIdx = candidate;
+                break;
+            }
+        }
+
+        if (wrappedRound) {
+            if (session.willStormShrinkAfterThisRound()) {
+                applyStormShrink(session);
+                checkVictory(session);
+                if (session.getPhase() == GamePhase.FINISHED) {
+                    return;
+                }
+                // Ensure nextIdx still points to an alive player if storm eliminated someone
+                if (players.get(nextIdx).isEliminated()) {
+                    for (int i = 0; i < size; i++) {
+                        if (!players.get(i).isEliminated()) {
+                            nextIdx = i;
+                            break;
                         }
                     }
                 }
-                session.setRoundNumber(session.getRoundNumber() + 1);
             }
-
-            session.setCurrentTurnIndex(nextIdx);
-            session.setHasShotThisTurn(false);
-            Player nextPlayer = players.get(nextIdx);
-            nextPlayer.resetTurnFlags();
-            session.addLog("TURN", "Runde " + session.getRoundNumber() + ": " + nextPlayer.getName() + " ist am Zug.");
-
-            return toStateResponse(session, playerId);
+            session.setRoundNumber(session.getRoundNumber() + 1);
         }
+
+        session.setCurrentTurnIndex(nextIdx);
+        session.setHasShotThisTurn(false);
+        Player nextPlayer = players.get(nextIdx);
+        nextPlayer.resetTurnFlags();
+        startTimer(session, GameSession.TURN_DURATION_SECONDS);
+        session.addLog("TURN", "Runde " + session.getRoundNumber() + ": " + nextPlayer.getName() + " ist am Zug.");
     }
 
     public GameStateResponse rematch(String roomCode, String playerId) {
@@ -492,6 +565,7 @@ public class GameService {
             Player winner = alive.get(0);
             session.setPhase(GamePhase.FINISHED);
             session.setWinnerId(winner.getId());
+            session.clearTimer();
             session.addLog("VICTORY", winner.getName() + " gewinnt das Battle Royale!");
         } else if (alive.isEmpty() && !session.getPlayers().isEmpty()) {
             Player winner = session.getPlayers().stream()
@@ -499,6 +573,7 @@ public class GameService {
                     .orElse(session.getPlayers().get(0));
             session.setPhase(GamePhase.FINISHED);
             session.setWinnerId(winner.getId());
+            session.clearTimer();
             session.addLog("VICTORY", winner.getName() + " gewinnt nach dem Sturm-Showdown!");
         }
     }
@@ -726,6 +801,15 @@ public class GameService {
                 session.getGridSize() - 1 - inset
         );
 
+        Long timerRemainingMs = null;
+        Integer timerDurationSeconds = null;
+        if (session.getTimerDeadline() != null
+                && (session.getPhase() == GamePhase.PLACEMENT || session.getPhase() == GamePhase.IN_PROGRESS)) {
+            long remaining = Duration.between(clock.instant(), session.getTimerDeadline()).toMillis();
+            timerRemainingMs = Math.max(0L, remaining);
+            timerDurationSeconds = session.getTimerDurationSeconds();
+        }
+
         return new GameStateResponse(
                 session.getRoomCode(),
                 session.getPhase(),
@@ -743,7 +827,9 @@ public class GameService {
                 myShips,
                 revealedShips,
                 markers,
-                logs
+                logs,
+                timerRemainingMs,
+                timerDurationSeconds
         );
     }
 

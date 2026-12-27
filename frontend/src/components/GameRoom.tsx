@@ -1,7 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { gameApi } from '../api/gameApi';
 import type { Direction, GameStateResponse, Orientation, ShipDto } from '../types/game';
 import { BattleGrid } from './BattleGrid';
+
+function formatCountdown(seconds: number, durationSeconds: number | null): string {
+  if (durationSeconds !== null && durationSeconds >= 60) {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  }
+  return `${seconds}s`;
+}
 
 interface GameRoomProps {
   roomCode: string;
@@ -12,6 +21,19 @@ interface GameRoomProps {
 
 export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoomProps) {
   const [state, setState] = useState<GameStateResponse>(initialState);
+  const [timerAnchor, setTimerAnchor] = useState<{
+    deadlineMs: number;
+    durationSeconds: number;
+  } | null>(() =>
+    initialState.timerRemainingMs !== null && initialState.timerDurationSeconds !== null
+      ? {
+          deadlineMs: Date.now() + initialState.timerRemainingMs,
+          durationSeconds: initialState.timerDurationSeconds,
+        }
+      : null,
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const expiryPolledDeadlineRef = useRef<number | null>(null);
   const [selectedShipId, setSelectedShipId] = useState<string | null>(null);
   const [placementOrientation, setPlacementOrientation] = useState<Orientation>('HORIZONTAL');
   const [mode, setMode] = useState<'MOVE' | 'SHOOT'>('MOVE');
@@ -39,6 +61,20 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
       ? 'SHOOT'
       : mode;
 
+  const applyState = useCallback((next: GameStateResponse) => {
+    setState(next);
+    if (next.timerRemainingMs !== null && next.timerDurationSeconds !== null) {
+      const now = Date.now();
+      setNowMs(now);
+      setTimerAnchor({
+        deadlineMs: now + next.timerRemainingMs,
+        durationSeconds: next.timerDurationSeconds,
+      });
+    } else {
+      setTimerAnchor(null);
+    }
+  }, []);
+
   // Poll game state every 750ms
   useEffect(() => {
     let active = true;
@@ -46,7 +82,7 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
       try {
         const next = await gameApi.getState(roomCode, playerId);
         if (active) {
-          setState(next);
+          applyState(next);
         }
       } catch {
         // Keep last state on transient glitch
@@ -57,14 +93,65 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
       active = false;
       window.clearInterval(timer);
     };
-  }, [roomCode, playerId]);
+  }, [roomCode, playerId, applyState]);
+
+  // Smooth local countdown synced to server-provided remaining milliseconds
+  useEffect(() => {
+    if (!timerAnchor) {
+      return;
+    }
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 200);
+    return () => {
+      window.clearInterval(tick);
+    };
+  }, [timerAnchor]);
+
+  const remainingMs = timerAnchor ? Math.max(0, timerAnchor.deadlineMs - nowMs) : null;
+  const remainingSeconds = remainingMs !== null ? Math.ceil(remainingMs / 1000) : null;
+  const timerDurationSeconds = timerAnchor?.durationSeconds ?? null;
+  const timerProgressPct =
+    remainingMs !== null && timerDurationSeconds
+      ? Math.max(0, Math.min(100, (remainingMs / (timerDurationSeconds * 1000)) * 100))
+      : 0;
+  const isTimerUrgent = remainingSeconds !== null && remainingSeconds <= 5;
+  const isTimerWarning =
+    remainingSeconds !== null &&
+    !isTimerUrgent &&
+    remainingSeconds <= (timerDurationSeconds !== null && timerDurationSeconds >= 60 ? 15 : 10);
+
+  // Trigger one immediate poll when local countdown hits 0 so phase/turn snaps over quickly
+  useEffect(() => {
+    if (!timerAnchor || remainingMs === null || remainingMs > 0) {
+      return;
+    }
+    if (expiryPolledDeadlineRef.current === timerAnchor.deadlineMs) {
+      return;
+    }
+    expiryPolledDeadlineRef.current = timerAnchor.deadlineMs;
+    let active = true;
+    void gameApi
+      .getState(roomCode, playerId)
+      .then((next) => {
+        if (active) {
+          applyState(next);
+        }
+      })
+      .catch(() => {
+        // Regular polling will retry
+      });
+    return () => {
+      active = false;
+    };
+  }, [timerAnchor, remainingMs, roomCode, playerId, applyState]);
 
   const runAction = async (fn: () => Promise<GameStateResponse>, successText?: string) => {
     setBusy(true);
     setBanner(null);
     try {
       const next = await fn();
-      setState(next);
+      applyState(next);
       if (successText) {
         setBanner({ text: successText, tone: 'info' });
       }
@@ -108,7 +195,7 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
     setBanner(null);
     try {
       const res = await gameApi.shoot(roomCode, playerId, x, y);
-      setState(res.state);
+      applyState(res.state);
       setBanner({
         text: res.message,
         tone: res.outcome === 'HIT' || res.outcome === 'SUNK' ? 'hit' : 'info',
@@ -352,120 +439,189 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
             <div className="lg:col-span-7 xl:col-span-7 space-y-3">
               {/* Status Banner */}
               {state.phase === 'PLACEMENT' && (
-                <div className="rounded-2xl bg-cyan-500/10 border border-cyan-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="font-bold text-cyan-300 text-sm">
-                      Flottenaufstellung (Alle auf demselben Feld!)
+                <div className="rounded-2xl bg-cyan-500/10 border border-cyan-500/30 overflow-hidden">
+                  <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-bold text-cyan-300 text-sm">
+                        Flottenaufstellung (Alle auf demselben Feld!)
+                      </div>
+                      <div className="text-xs text-slate-300">
+                        Klicke ein Schiff an und wähle ein Zielfeld, oder nutze „Zufällig“ und klicke auf Bereit.
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-300">
-                      Klicke ein Schiff an und wähle ein Zielfeld, oder nutze „Zufällig“ und klicke auf Bereit.
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {remainingSeconds !== null && (
+                        <div
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold tabular-nums ${
+                            isTimerUrgent
+                              ? 'bg-rose-500/25 border-rose-400 text-rose-200 animate-pulse'
+                              : isTimerWarning
+                                ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                                : 'bg-slate-950/80 border-cyan-400/50 text-cyan-200'
+                          }`}
+                          title="Verbleibende Zeit für die Flottenaufstellung"
+                        >
+                          <span>⏱</span>
+                          <span>{formatCountdown(remainingSeconds, timerDurationSeconds)}</span>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPlacementOrientation((o) =>
+                            o === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL',
+                          )
+                        }
+                        className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        Ausrichtung: {placementOrientation === 'HORIZONTAL' ? 'Horizontal →' : 'Vertikal ↓'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(() => gameApi.randomizePlacement(roomCode, playerId))
+                        }
+                        className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-cyan-300 cursor-pointer"
+                      >
+                        Zufällig
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(() =>
+                            gameApi.setReady(roomCode, playerId, !(me?.ready ?? false)),
+                          )
+                        }
+                        className={`rounded-lg px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
+                          me?.ready
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                        }`}
+                      >
+                        {me?.ready ? 'Bereit ✓' : 'Bereit melden'}
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPlacementOrientation((o) =>
-                          o === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL',
-                        )
-                      }
-                      className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                    >
-                      Ausrichtung: {placementOrientation === 'HORIZONTAL' ? 'Horizontal →' : 'Vertikal ↓'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void runAction(() => gameApi.randomizePlacement(roomCode, playerId))
-                      }
-                      className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-cyan-300 cursor-pointer"
-                    >
-                      Zufällig
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void runAction(() =>
-                          gameApi.setReady(roomCode, playerId, !(me?.ready ?? false)),
-                        )
-                      }
-                      className={`rounded-lg px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
-                        me?.ready
-                          ? 'bg-emerald-500 text-slate-950'
-                          : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
-                      }`}
-                    >
-                      {me?.ready ? 'Bereit ✓' : 'Bereit melden'}
-                    </button>
-                  </div>
+                  {remainingSeconds !== null && (
+                    <div className="h-1 bg-slate-950/60 w-full">
+                      <div
+                        className={`h-full transition-all duration-200 ease-linear ${
+                          isTimerUrgent
+                            ? 'bg-rose-400'
+                            : isTimerWarning
+                              ? 'bg-amber-400'
+                              : 'bg-cyan-400'
+                        }`}
+                        style={{ width: `${timerProgressPct}%` }}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 
               {state.phase === 'IN_PROGRESS' && (
                 <div
-                  className={`rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 ${
+                  className={`rounded-2xl border overflow-hidden ${
                     isMyTurn
                       ? 'bg-emerald-500/15 border-emerald-400/50'
                       : 'bg-slate-900 border-slate-800'
                   }`}
                 >
-                  <div>
-                    <div
-                      className={`font-bold text-sm md:text-base ${
-                        isMyTurn ? 'text-emerald-300' : 'text-slate-200'
-                      }`}
-                    >
-                      {isMyTurn
-                        ? 'DEIN ZUG! Bewege bis zu 3 Schiffe & feuere 1×'
-                        : `Am Zug: ${state.currentTurnPlayerName ?? '-'}`}
+                  <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div
+                        className={`font-bold text-sm md:text-base ${
+                          isMyTurn ? 'text-emerald-300' : 'text-slate-200'
+                        }`}
+                      >
+                        {isMyTurn
+                          ? 'DEIN ZUG! Bewege bis zu 3 Schiffe & feuere 1×'
+                          : `Am Zug: ${state.currentTurnPlayerName ?? '-'}`}
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        {isMyTurn
+                          ? state.hasShotThisTurn
+                            ? 'Schuss abgegeben ✓ – Du kannst noch Schiffe bewegen oder den Zug beenden.'
+                            : 'Schiffe einzeln auswählen zum Bewegen oder in den Schieß-Modus wechseln.'
+                          : 'Warte auf die Aktion des aktiven Spielers...'}
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-400">
-                      {isMyTurn
-                        ? state.hasShotThisTurn
-                          ? 'Schuss abgegeben ✓ – Du kannst noch Schiffe bewegen oder den Zug beenden.'
-                          : 'Schiffe einzeln auswählen zum Bewegen oder in den Schieß-Modus wechseln.'
-                        : 'Warte auf die Aktion des aktiven Spielers...'}
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {remainingSeconds !== null && (
+                        <div
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-mono text-xs font-bold tabular-nums ${
+                            isTimerUrgent
+                              ? 'bg-rose-500/25 border-rose-400 text-rose-200 animate-pulse'
+                              : isTimerWarning
+                                ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                                : isMyTurn
+                                  ? 'bg-slate-950/80 border-emerald-400/60 text-emerald-200'
+                                  : 'bg-slate-950/80 border-slate-700 text-slate-200'
+                          }`}
+                          title={isMyTurn ? 'Deine verbleibende Zugzeit' : 'Verbleibende Zugzeit des aktiven Spielers'}
+                        >
+                          <span>⏱</span>
+                          <span>{formatCountdown(remainingSeconds, timerDurationSeconds)}</span>
+                        </div>
+                      )}
+
+                      {isMyTurn && (
+                        <>
+                          <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => setMode('MOVE')}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                effectiveMode === 'MOVE'
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              Bewegen
+                            </button>
+                            <button
+                              type="button"
+                              disabled={state.hasShotThisTurn}
+                              onClick={() => setMode('SHOOT')}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40 ${
+                                effectiveMode === 'SHOOT'
+                                  ? 'bg-rose-500 text-white'
+                                  : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              {state.hasShotThisTurn ? 'Geschossen ✓' : 'Schießen'}
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={busy || !state.hasShotThisTurn}
+                            onClick={() => void runAction(() => gameApi.endTurn(roomCode, playerId))}
+                            className="rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-35 text-slate-950 font-bold px-4 py-2 text-xs transition cursor-pointer"
+                          >
+                            Zug beenden →
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-
-                  {isMyTurn && (
-                    <div className="flex items-center gap-2">
-                      <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
-                        <button
-                          type="button"
-                          onClick={() => setMode('MOVE')}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                            effectiveMode === 'MOVE'
-                              ? 'bg-emerald-500 text-slate-950'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          Bewegen
-                        </button>
-                        <button
-                          type="button"
-                          disabled={state.hasShotThisTurn}
-                          onClick={() => setMode('SHOOT')}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40 ${
-                            effectiveMode === 'SHOOT'
-                              ? 'bg-rose-500 text-white'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          {state.hasShotThisTurn ? 'Geschossen ✓' : 'Schießen'}
-                        </button>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={busy || !state.hasShotThisTurn}
-                        onClick={() => void runAction(() => gameApi.endTurn(roomCode, playerId))}
-                        className="rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-35 text-slate-950 font-bold px-4 py-2 text-xs transition cursor-pointer"
-                      >
-                        Zug beenden →
-                      </button>
+                  {remainingSeconds !== null && (
+                    <div className="h-1 bg-slate-950/60 w-full">
+                      <div
+                        className={`h-full transition-all duration-200 ease-linear ${
+                          isTimerUrgent
+                            ? 'bg-rose-400'
+                            : isTimerWarning
+                              ? 'bg-amber-400'
+                              : isMyTurn
+                                ? 'bg-emerald-400'
+                                : 'bg-cyan-400'
+                        }`}
+                        style={{ width: `${timerProgressPct}%` }}
+                      />
                     </div>
                   )}
                 </div>
@@ -687,8 +843,19 @@ export function GameRoom({ roomCode, playerId, initialState, onLeave }: GameRoom
                               <span className="text-[10px] text-cyan-300">(Du)</span>
                             )}
                             {activeTurn && (
-                              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-bold">
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded font-bold tabular-nums ${
+                                  isTimerUrgent
+                                    ? 'bg-rose-500/25 text-rose-300'
+                                    : isTimerWarning
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-emerald-500/20 text-emerald-300'
+                                }`}
+                              >
                                 AM ZUG
+                                {remainingSeconds !== null
+                                  ? ` · ${formatCountdown(remainingSeconds, timerDurationSeconds)}`
+                                  : ''}
                               </span>
                             )}
                             {state.phase === 'PLACEMENT' && (

@@ -3,6 +3,7 @@ package com.battleship.backend;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,6 +24,11 @@ import com.battleship.backend.dto.ShootRequest;
 import com.battleship.backend.dto.ShootResponse;
 import com.battleship.backend.exception.GameException;
 import com.battleship.backend.service.GameService;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -315,6 +321,160 @@ class GameServiceTest {
             }
         }
         assertEquals(6 * 7, allCoords.size());
+    }
+
+    @Test
+    void placementTimerStartsAt60SecondsAndKeepsShipsWhereTheyAreOnExpiry() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-27T12:00:00Z"));
+        GameService service = new GameService(clock);
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, true));
+        assertNull(p1.state().timerDurationSeconds());
+        assertNull(p1.state().timerRemainingMs());
+
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        GameStateResponse placement = service.startPlacement(code, p1.playerId());
+        assertEquals(GamePhase.PLACEMENT, placement.phase());
+        assertEquals(60, placement.timerDurationSeconds());
+        assertEquals(60_000L, placement.timerRemainingMs());
+
+        List<ShipDto> p1ShipsBefore = service.getState(code, p1.playerId()).myShips();
+        List<ShipDto> p2ShipsBefore = service.getState(code, p2.playerId()).myShips();
+
+        // Advance 25 seconds: still in PLACEMENT with 35s left
+        clock.advance(Duration.ofSeconds(25));
+        GameStateResponse midPlacement = service.getState(code, p1.playerId());
+        assertEquals(GamePhase.PLACEMENT, midPlacement.phase());
+        assertEquals(35_000L, midPlacement.timerRemainingMs());
+
+        // Advance remaining 35 seconds: placement ends and ships remain where they are
+        clock.advance(Duration.ofSeconds(35));
+        GameStateResponse afterExpiry = service.getState(code, p1.playerId());
+        assertEquals(GamePhase.IN_PROGRESS, afterExpiry.phase());
+        assertEquals(p1.playerId(), afterExpiry.currentTurnPlayerId());
+        assertEquals(30, afterExpiry.timerDurationSeconds());
+        assertEquals(30_000L, afterExpiry.timerRemainingMs());
+
+        assertEquals(shipPositions(p1ShipsBefore), shipPositions(afterExpiry.myShips()));
+        assertEquals(shipPositions(p2ShipsBefore), shipPositions(service.getState(code, p2.playerId()).myShips()));
+        assertTrue(afterExpiry.players().stream().allMatch(p -> p.ready()));
+    }
+
+    @Test
+    void turnTimerRunsPerPlayerAndEndsTurnWithoutShootingOnExpiry() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-27T12:00:00Z"));
+        GameService service = new GameService(clock);
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, false));
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        service.startPlacement(code, p1.playerId());
+        service.setReady(code, p1.playerId(), true);
+        GameStateResponse started = service.setReady(code, p2.playerId(), true);
+        assertEquals(GamePhase.IN_PROGRESS, started.phase());
+        assertEquals(p1.playerId(), started.currentTurnPlayerId());
+        assertEquals(30, started.timerDurationSeconds());
+        assertEquals(30_000L, started.timerRemainingMs());
+
+        // Alice wastes 12 seconds
+        clock.advance(Duration.ofSeconds(12));
+        assertEquals(18_000L, service.getState(code, p1.playerId()).timerRemainingMs());
+
+        // Alice's 30s timer expires without shooting -> automatically switches to Bob with a fresh 30s timer
+        clock.advance(Duration.ofSeconds(18));
+        GameStateResponse bobTurn = service.getState(code, p2.playerId());
+        assertEquals(p2.playerId(), bobTurn.currentTurnPlayerId());
+        assertFalse(bobTurn.hasShotThisTurn());
+        assertEquals(30, bobTurn.timerDurationSeconds());
+        assertEquals(30_000L, bobTurn.timerRemainingMs());
+
+        // Alice can no longer act
+        assertThrows(GameException.class, () -> service.shoot(code, p1.playerId(), new ShootRequest(0, 0)));
+
+        // Bob's 30s timer also expires -> wraps to round 2 and back to Alice with a fresh 30s timer
+        clock.advance(Duration.ofSeconds(31));
+        GameStateResponse round2Alice = service.getState(code, p1.playerId());
+        assertEquals(2, round2Alice.roundNumber());
+        assertEquals(p1.playerId(), round2Alice.currentTurnPlayerId());
+        assertEquals(30, round2Alice.timerDurationSeconds());
+        assertEquals(30_000L, round2Alice.timerRemainingMs());
+    }
+
+    @Test
+    void manualEndTurnResetsTurnTimerTo30Seconds() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-27T12:00:00Z"));
+        GameService service = new GameService(clock);
+        JoinGameResponse p1 = service.createGame(new CreateGameRequest("Alice", 12, 4, false));
+        JoinGameResponse p2 = service.joinGame(p1.roomCode(), new JoinGameRequest("Bob"));
+        String code = p1.roomCode();
+
+        service.startPlacement(code, p1.playerId());
+        service.setReady(code, p1.playerId(), true);
+        service.setReady(code, p2.playerId(), true);
+
+        // Find a safe water cell for Alice
+        Set<Coord> occupied = new HashSet<>();
+        for (ShipDto s : service.getState(code, p1.playerId()).myShips()) {
+            occupied.addAll(cellsOf(s));
+        }
+        Coord safeCell = null;
+        for (int y = 0; y < 12 && safeCell == null; y++) {
+            for (int x = 0; x < 12; x++) {
+                Coord c = new Coord(x, y);
+                if (!occupied.contains(c)) {
+                    safeCell = c;
+                    break;
+                }
+            }
+        }
+        assertNotNull(safeCell);
+
+        clock.advance(Duration.ofSeconds(20));
+        service.shoot(code, p1.playerId(), new ShootRequest(safeCell.x(), safeCell.y()));
+        GameStateResponse nextTurn = service.endTurn(code, p1.playerId());
+        assertEquals(p2.playerId(), nextTurn.currentTurnPlayerId());
+        assertEquals(30, nextTurn.timerDurationSeconds());
+        assertEquals(30_000L, nextTurn.timerRemainingMs());
+    }
+
+    private List<String> shipPositions(List<ShipDto> ships) {
+        return ships.stream()
+                .map(s -> s.id() + "@" + s.x() + "," + s.y() + ":" + s.orientation())
+                .toList();
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant current;
+        private final ZoneId zone;
+
+        private MutableClock(Instant initial) {
+            this(initial, ZoneOffset.UTC);
+        }
+
+        private MutableClock(Instant initial, ZoneId zone) {
+            this.current = initial;
+            this.zone = zone;
+        }
+
+        void advance(Duration duration) {
+            this.current = this.current.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return new MutableClock(current, zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
+        }
     }
 
     private void parkShipInBottomRows(GameService service, String code, String playerId, String shipId) {

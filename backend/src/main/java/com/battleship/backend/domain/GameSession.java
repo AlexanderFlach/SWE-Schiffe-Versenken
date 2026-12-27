@@ -11,6 +11,8 @@ public class GameSession {
     public static final int MIN_PLAYERS = 2;
     public static final int DEFAULT_MAX_PLAYERS = 6;
     public static final int DEFAULT_GRID_SIZE = 12;
+    public static final int PLACEMENT_DURATION_SECONDS = 60;
+    public static final int TURN_DURATION_SECONDS = 30;
     private static final int MAX_LOG_ENTRIES = 50;
 
     private final String roomCode;
@@ -25,6 +27,8 @@ public class GameSession {
     private int roundNumber = 1;
     private int stormInset = 0;
     private boolean hasShotThisTurn = false;
+    private Instant timerDeadline;
+    private Integer timerDurationSeconds;
     private String winnerId;
 
     private final Map<Coord, CellMarker> cellMarkers = new LinkedHashMap<>();
@@ -159,6 +163,27 @@ public class GameSession {
         this.hasShotThisTurn = hasShotThisTurn;
     }
 
+    public Instant getTimerDeadline() {
+        return timerDeadline;
+    }
+
+    public void setTimerDeadline(Instant timerDeadline) {
+        this.timerDeadline = timerDeadline;
+    }
+
+    public Integer getTimerDurationSeconds() {
+        return timerDurationSeconds;
+    }
+
+    public void setTimerDurationSeconds(Integer timerDurationSeconds) {
+        this.timerDurationSeconds = timerDurationSeconds;
+    }
+
+    public void clearTimer() {
+        this.timerDeadline = null;
+        this.timerDurationSeconds = null;
+    }
+
     public String getWinnerId() {
         return winnerId;
     }
@@ -185,6 +210,7 @@ public class GameSession {
         this.roundNumber = 1;
         this.stormInset = 0;
         this.hasShotThisTurn = false;
+        clearTimer();
         this.winnerId = null;
         this.cellMarkers.clear();
         this.combatLog.clear();

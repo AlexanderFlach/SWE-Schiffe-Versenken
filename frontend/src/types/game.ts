@@ -76,6 +76,8 @@ export interface GameStateResponse {
   revealedShips: ShipDto[];
   markers: CellMarkerDto[];
   combatLog: CombatLogDto[];
+  timerRemainingMs: number | null;
+  timerDurationSeconds: number | null;
 }
 
 export interface JoinGameResponse {
